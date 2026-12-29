@@ -23,6 +23,13 @@ def get_user_phone_number(user):
 def _build_public_callbacks(reminder):
     base_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
     if not base_url:
+        vercel_host = (
+            os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+            or os.getenv("VERCEL_URL", "").strip()
+        )
+        if vercel_host:
+            base_url = f"https://{vercel_host}".rstrip("/")
+    if not base_url:
         return {}
 
     token = sign_reminder_id(reminder.id)

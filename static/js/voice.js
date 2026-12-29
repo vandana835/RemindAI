@@ -160,142 +160,190 @@ document.addEventListener("DOMContentLoaded", function () {
         responseSlot.appendChild(card);
     }
 
+    function createReminderCard(item) {
+        const variant = item.badge_variant || item.status || "pending";
+        const card = document.createElement("li");
+        card.className = "reminder-card status-" + variant;
+        card.dataset.id = String(item.id);
+        card.dataset.title = item.title || "";
+        card.dataset.eventLocal = item.event_datetime_local || "";
+        card.dataset.advanceMinutes = String(item.advance_notice_minutes ?? 0);
+        card.dataset.editUrl = item.edit_url || "";
+        card.dataset.deleteUrl = item.delete_url || "";
+
+        const top = document.createElement("div");
+        top.className = "reminder-card-top";
+
+        const title = document.createElement("h3");
+        title.className = "reminder-title";
+        title.textContent = item.title;
+
+        const status = document.createElement("span");
+        status.className = "reminder-status status-badge-" + variant;
+        status.textContent = item.status_label || item.status || "Pending";
+
+        top.appendChild(title);
+        top.appendChild(status);
+        card.appendChild(top);
+
+        const meta = document.createElement("div");
+        meta.className = "reminder-meta";
+
+        const row1 = document.createElement("div");
+        row1.className = "meta-row";
+        const label1 = document.createElement("span");
+        label1.className = "meta-label";
+        label1.textContent = "Call at";
+        const val1 = document.createElement("span");
+        val1.className = "meta-value";
+        val1.textContent = item.reminder_time;
+        row1.appendChild(label1);
+        row1.appendChild(val1);
+
+        const row2 = document.createElement("div");
+        row2.className = "meta-row";
+        const label2 = document.createElement("span");
+        label2.className = "meta-label";
+        label2.textContent = "Event";
+        const val2 = document.createElement("span");
+        val2.className = "meta-value";
+        val2.textContent = item.event_time;
+        row2.appendChild(label2);
+        row2.appendChild(val2);
+
+        meta.appendChild(row1);
+        meta.appendChild(row2);
+        card.appendChild(meta);
+
+        const footer = document.createElement("div");
+        footer.className = "reminder-card-footer";
+
+        const tags = document.createElement("div");
+        tags.className = "reminder-tags";
+
+        const noticeTag = document.createElement("span");
+        noticeTag.className = "reminder-tag";
+        noticeTag.textContent = item.notice_label;
+
+        const methodTag = document.createElement("span");
+        methodTag.className = "reminder-tag tag-" + (item.input_method || "text");
+        methodTag.textContent = item.input_method_label || item.input_method || "Text";
+
+        tags.appendChild(noticeTag);
+        tags.appendChild(methodTag);
+
+        const actions = document.createElement("div");
+        actions.className = "reminder-card-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "card-action-btn card-edit-btn";
+        editBtn.title = "Edit reminder time";
+        editBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/>' +
+            "</svg><span>Edit</span>";
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.className = "card-action-btn card-delete-btn";
+        deleteBtn.title = "Delete scheduled reminder";
+        deleteBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>' +
+            "</svg><span>Delete</span>";
+
+        actions.appendChild(editBtn);
+        actions.appendChild(deleteBtn);
+
+        footer.appendChild(tags);
+        footer.appendChild(actions);
+        card.appendChild(footer);
+
+        return card;
+    }
+
+    function createReminderSection(titleText, sectionVariant, sectionItems, emptyTitle, emptySubtitle) {
+        const section = document.createElement("section");
+        section.className = "reminders-section";
+        section.setAttribute("aria-label", titleText);
+
+        const headingRow = document.createElement("div");
+        headingRow.className = "section-heading-row";
+
+        const titleEl = document.createElement("span");
+        titleEl.className = "section-title section-title-" + sectionVariant;
+        titleEl.textContent = titleText;
+
+        const countEl = document.createElement("span");
+        countEl.className =
+            sectionVariant === "happened" ? "section-count section-count-happened" : "section-count";
+        countEl.textContent = String(sectionItems.length);
+
+        headingRow.appendChild(titleEl);
+        headingRow.appendChild(countEl);
+        section.appendChild(headingRow);
+
+        if (sectionItems.length > 0) {
+            const list = document.createElement("ul");
+            list.className = "reminder-items";
+            sectionItems.forEach(function (item) {
+                list.appendChild(createReminderCard(item));
+            });
+            section.appendChild(list);
+        } else if (emptyTitle) {
+            const empty = document.createElement("div");
+            empty.className = "reminders-empty section-empty";
+
+            const title = document.createElement("p");
+            title.className = "empty-title";
+            title.textContent = emptyTitle;
+
+            const subtitle = document.createElement("p");
+            subtitle.className = "empty-subtitle";
+            subtitle.textContent = emptySubtitle || "";
+
+            empty.appendChild(title);
+            empty.appendChild(subtitle);
+            section.appendChild(empty);
+        }
+
+        return section;
+    }
+
     function renderRecentReminders(items) {
         if (!remindersList || !Array.isArray(items)) {
             return;
         }
 
+        const upcomingItems = items.filter(function (item) {
+            return Boolean(item && item.is_upcoming);
+        });
+        const happenedItems = items.filter(function (item) {
+            return Boolean(item && !item.is_upcoming);
+        });
+
         if (remindersCount) {
-            remindersCount.textContent = String(items.length);
+            remindersCount.textContent = String(upcomingItems.length);
         }
 
         remindersList.textContent = "";
 
-        if (items.length === 0) {
-            const empty = document.createElement("div");
-            empty.className = "reminders-empty";
+        remindersList.appendChild(
+            createReminderSection(
+                "Upcoming Events",
+                "upcoming",
+                upcomingItems,
+                "No upcoming events",
+                "No new event scheduled right now. Add a reminder on the left to schedule a call."
+            )
+        );
 
-            const title = document.createElement("p");
-            title.className = "empty-title";
-            title.textContent = "No reminders yet";
-
-            const subtitle = document.createElement("p");
-            subtitle.className = "empty-subtitle";
-            subtitle.textContent =
-                "Create a reminder by speaking or typing on the left and it will appear here.";
-
-            empty.appendChild(title);
-            empty.appendChild(subtitle);
-            remindersList.appendChild(empty);
-            return;
+        if (happenedItems.length > 0) {
+            remindersList.appendChild(
+                createReminderSection("Event Happened", "happened", happenedItems, "", "")
+            );
         }
-
-        const list = document.createElement("ul");
-        list.className = "reminder-items";
-
-        items.forEach(function (item) {
-            const card = document.createElement("li");
-            card.className = "reminder-card status-" + (item.status || "pending");
-            card.dataset.id = String(item.id);
-            card.dataset.title = item.title || "";
-            card.dataset.eventLocal = item.event_datetime_local || "";
-            card.dataset.advanceMinutes = String(item.advance_notice_minutes ?? 0);
-            card.dataset.editUrl = item.edit_url || "";
-            card.dataset.deleteUrl = item.delete_url || "";
-
-            const top = document.createElement("div");
-            top.className = "reminder-card-top";
-
-            const title = document.createElement("h3");
-            title.className = "reminder-title";
-            title.textContent = item.title;
-
-            const status = document.createElement("span");
-            status.className = "reminder-status status-badge-" + (item.status || "pending");
-            status.textContent = item.status_label || item.status || "Pending";
-
-            top.appendChild(title);
-            top.appendChild(status);
-            card.appendChild(top);
-
-            const meta = document.createElement("div");
-            meta.className = "reminder-meta";
-
-            const row1 = document.createElement("div");
-            row1.className = "meta-row";
-            const label1 = document.createElement("span");
-            label1.className = "meta-label";
-            label1.textContent = "Call at";
-            const val1 = document.createElement("span");
-            val1.className = "meta-value";
-            val1.textContent = item.reminder_time;
-            row1.appendChild(label1);
-            row1.appendChild(val1);
-
-            const row2 = document.createElement("div");
-            row2.className = "meta-row";
-            const label2 = document.createElement("span");
-            label2.className = "meta-label";
-            label2.textContent = "Event";
-            const val2 = document.createElement("span");
-            val2.className = "meta-value";
-            val2.textContent = item.event_time;
-            row2.appendChild(label2);
-            row2.appendChild(val2);
-
-            meta.appendChild(row1);
-            meta.appendChild(row2);
-            card.appendChild(meta);
-
-            const footer = document.createElement("div");
-            footer.className = "reminder-card-footer";
-
-            const tags = document.createElement("div");
-            tags.className = "reminder-tags";
-
-            const noticeTag = document.createElement("span");
-            noticeTag.className = "reminder-tag";
-            noticeTag.textContent = item.notice_label;
-
-            const methodTag = document.createElement("span");
-            methodTag.className = "reminder-tag tag-" + (item.input_method || "text");
-            methodTag.textContent = item.input_method_label || item.input_method || "Text";
-
-            tags.appendChild(noticeTag);
-            tags.appendChild(methodTag);
-
-            const actions = document.createElement("div");
-            actions.className = "reminder-card-actions";
-
-            const editBtn = document.createElement("button");
-            editBtn.type = "button";
-            editBtn.className = "card-action-btn card-edit-btn";
-            editBtn.title = "Edit reminder time";
-            editBtn.innerHTML =
-                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-                '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/>' +
-                "</svg><span>Edit</span>";
-
-            const deleteBtn = document.createElement("button");
-            deleteBtn.type = "button";
-            deleteBtn.className = "card-action-btn card-delete-btn";
-            deleteBtn.title = "Delete scheduled reminder";
-            deleteBtn.innerHTML =
-                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-                '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>' +
-                "</svg><span>Delete</span>";
-
-            actions.appendChild(editBtn);
-            actions.appendChild(deleteBtn);
-
-            footer.appendChild(tags);
-            footer.appendChild(actions);
-            card.appendChild(footer);
-
-            list.appendChild(card);
-        });
-
-        remindersList.appendChild(list);
     }
 
     function setRemindersFeedback(message, isError) {
@@ -473,6 +521,9 @@ document.addEventListener("DOMContentLoaded", function () {
                     phoneEditToggle.textContent = "Change";
                 }
                 phoneForm.classList.add("is-hidden");
+                if (Array.isArray(data.recent_reminders)) {
+                    renderRecentReminders(data.recent_reminders);
+                }
                 setRemindersFeedback(data.message || "Call phone number saved.", false);
             } catch (err) {
                 setRemindersFeedback("Failed to save phone number. Please try again.", true);
@@ -717,6 +768,47 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         });
     });
+
+    let isRefreshingReminders = false;
+
+    async function refreshRecentReminders() {
+        if (!remindersList || !remindersList.dataset.recentUrl || isRefreshingReminders) {
+            return;
+        }
+        if (document.visibilityState === "hidden") {
+            return;
+        }
+        if (remindersList.querySelector(".card-edit-form, .card-delete-confirm")) {
+            return;
+        }
+
+        isRefreshingReminders = true;
+        try {
+            const res = await fetch(remindersList.dataset.recentUrl, {
+                headers: { "X-Requested-With": "XMLHttpRequest" },
+            });
+            if (!res.ok || res.redirected) {
+                return;
+            }
+            const data = await res.json();
+            if (data && data.ok && Array.isArray(data.recent_reminders)) {
+                renderRecentReminders(data.recent_reminders);
+            }
+        } catch (err) {
+            // Silently ignore transient poll failures
+        } finally {
+            isRefreshingReminders = false;
+        }
+    }
+
+    if (remindersList && remindersList.dataset.recentUrl) {
+        setInterval(refreshRecentReminders, 10000);
+        document.addEventListener("visibilitychange", function () {
+            if (document.visibilityState === "visible") {
+                refreshRecentReminders();
+            }
+        });
+    }
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 

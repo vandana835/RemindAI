@@ -11,7 +11,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from .command_processor import extract_advance_notice
 from .date_time_processor import extract_event_datetime
@@ -191,49 +191,84 @@ def _get_stage(pending_event, pending_reminder):
     return "idle"
 
 
+def _format_recent_reminder(reminder, india_tz, now):
+    rem_dt = timezone.localtime(reminder.reminder_datetime, india_tz)
+    evt_dt = timezone.localtime(reminder.event_datetime, india_tz)
+
+    if reminder.advance_notice_minutes == 0:
+        notice_label = "At event time"
+    elif reminder.advance_notice_minutes == 60:
+        notice_label = "1 hr before"
+    else:
+        notice_label = f"{reminder.advance_notice_minutes} min before"
+
+    is_happened = (
+        reminder.status == "completed"
+        or reminder.status == "cancelled"
+        or reminder.event_datetime <= now
+    )
+
+    if reminder.status == "completed":
+        status_label = "Event Happened"
+        badge_variant = "completed"
+    elif reminder.status == "cancelled":
+        status_label = "Cancelled"
+        badge_variant = "cancelled"
+    elif reminder.event_datetime <= now:
+        status_label = "Event Happened" if reminder.status == "scheduled" else "Past Event"
+        badge_variant = "completed"
+    elif reminder.status == "scheduled":
+        status_label = "Upcoming"
+        badge_variant = "upcoming"
+    else:
+        status_label = reminder.get_status_display()
+        badge_variant = reminder.status
+
+    return {
+        "id": reminder.id,
+        "title": reminder.title,
+        "status": reminder.status,
+        "status_label": status_label,
+        "badge_variant": badge_variant,
+        "is_upcoming": not is_happened,
+        "section": "happened" if is_happened else "upcoming",
+        "input_method": reminder.input_method,
+        "input_method_label": reminder.get_input_method_display(),
+        "advance_notice_minutes": reminder.advance_notice_minutes,
+        "notice_label": notice_label,
+        "reminder_time": rem_dt.strftime("%d %b %Y, %I:%M %p"),
+        "event_time": evt_dt.strftime("%d %b %Y, %I:%M %p"),
+        "event_datetime_local": evt_dt.strftime("%Y-%m-%dT%H:%M"),
+        "edit_url": reverse("edit_reminder", args=[reminder.id]),
+        "delete_url": reverse("delete_reminder", args=[reminder.id]),
+    }
+
+
 def _get_recent_reminders(user, limit=10):
     india_tz = ZoneInfo("Asia/Kolkata")
+    now = timezone.now()
+
+    # Auto-mark scheduled reminders whose event time has passed as completed.
+    Reminder.objects.filter(
+        user=user,
+        status="scheduled",
+        event_datetime__lte=now,
+    ).update(status="completed", updated_at=now)
 
     reminders = Reminder.objects.filter(
         user=user
     ).order_by("-created_at", "-id")[:limit]
 
-    items = []
+    return [
+        _format_recent_reminder(reminder, india_tz, now)
+        for reminder in reminders
+    ]
 
-    for reminder in reminders:
-        rem_dt = timezone.localtime(
-            reminder.reminder_datetime, india_tz
-        )
-        evt_dt = timezone.localtime(
-            reminder.event_datetime, india_tz
-        )
 
-        if reminder.advance_notice_minutes == 0:
-            notice_label = "At event time"
-        elif reminder.advance_notice_minutes == 60:
-            notice_label = "1 hr before"
-        else:
-            notice_label = (
-                f"{reminder.advance_notice_minutes} min before"
-            )
-
-        items.append({
-            "id": reminder.id,
-            "title": reminder.title,
-            "status": reminder.status,
-            "status_label": reminder.get_status_display(),
-            "input_method": reminder.input_method,
-            "input_method_label": reminder.get_input_method_display(),
-            "advance_notice_minutes": reminder.advance_notice_minutes,
-            "notice_label": notice_label,
-            "reminder_time": rem_dt.strftime("%d %b %Y, %I:%M %p"),
-            "event_time": evt_dt.strftime("%d %b %Y, %I:%M %p"),
-            "event_datetime_local": evt_dt.strftime("%Y-%m-%dT%H:%M"),
-            "edit_url": reverse("edit_reminder", args=[reminder.id]),
-            "delete_url": reverse("delete_reminder", args=[reminder.id]),
-        })
-
-    return items
+def _split_recent_reminders(items):
+    upcoming = [item for item in items if item.get("is_upcoming")]
+    happened = [item for item in items if not item.get("is_upcoming")]
+    return upcoming, happened
 
 
 @login_required
@@ -474,6 +509,7 @@ def reminder_home(request):
 
     stage = _get_stage(pending_event, pending_reminder)
     recent_reminders = _get_recent_reminders(request.user)
+    upcoming_reminders, happened_reminders = _split_recent_reminders(recent_reminders)
     user_phone = get_user_phone_number(request.user)
 
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -493,6 +529,8 @@ def reminder_home(request):
             "stage": stage,
             "quick_options": quick_options if response else [],
             "recent_reminders": recent_reminders,
+            "upcoming_reminders": upcoming_reminders,
+            "happened_reminders": happened_reminders,
             "user_phone": user_phone,
         },
     )
@@ -651,13 +689,42 @@ def update_phone_number(request):
             else redirect("reminder_home")
         )
 
+    now = timezone.now()
+    scheduled_count = 0
+    pending_future = Reminder.objects.filter(
+        user=request.user,
+        status="pending",
+        reminder_datetime__gt=now,
+    )
+    for rem in pending_future:
+        if send_reminder_to_n8n(rem, action="create"):
+            rem.status = "scheduled"
+            rem.save(update_fields=["status", "updated_at"])
+            scheduled_count += 1
+
+    message = "Call phone number saved."
+    if scheduled_count == 1:
+        message = "Call phone number saved and 1 pending reminder scheduled!"
+    elif scheduled_count > 1:
+        message = f"Call phone number saved and {scheduled_count} pending reminders scheduled!"
+
     if is_ajax:
         return JsonResponse({
             "ok": True,
             "phone_number": normalized,
-            "message": "Call phone number saved.",
+            "message": message,
+            "recent_reminders": _get_recent_reminders(request.user),
         })
     return redirect("reminder_home")
+
+
+@login_required
+@require_GET
+def recent_reminders_json(request):
+    return JsonResponse({
+        "ok": True,
+        "recent_reminders": _get_recent_reminders(request.user),
+    })
 
 
 @csrf_exempt

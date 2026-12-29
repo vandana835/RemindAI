@@ -301,6 +301,29 @@ class ReminderFlowTests(TestCase):
         self.assertEqual(res_ok.json()["phone_number"], "+919876543211")
         self.assertEqual(no_profile_user.profile.phone_number, "+919876543211")
 
+        # Saving phone number later auto-schedules future pending reminders
+        user_with_delayed_phone = User.objects.create_user(username="delayed", password="secret")
+        self.client.force_login(user_with_delayed_phone)
+        future_rem = Reminder.objects.create(
+            user=user_with_delayed_phone,
+            title="Delayed Setup",
+            event_datetime=timezone.now() + timedelta(hours=2),
+            advance_notice_minutes=5,
+            reminder_datetime=timezone.now() + timedelta(hours=1, minutes=55),
+            input_method="text",
+            status="pending",
+        )
+        with patch("reminders.views.send_reminder_to_n8n", return_value=True):
+            res_delay = self.client.post(
+                reverse("update_phone_number"),
+                {"phone_number": "+919876543222"},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(res_delay.status_code, 200)
+        future_rem.refresh_from_db()
+        self.assertEqual(future_rem.status, "scheduled")
+        self.assertIn("pending reminder scheduled", res_delay.json()["message"])
+
         # Without profile does not crash send_reminder_to_n8n
         user_without_profile = User.objects.create_user(username="bare", password="secret")
         now = timezone.now()
@@ -313,6 +336,53 @@ class ReminderFlowTests(TestCase):
             input_method="text",
         )
         self.assertFalse(send_reminder_to_n8n(rem))
+
+    def test_upcoming_and_happened_event_sections_and_live_json(self):
+        now = timezone.now()
+        happened = Reminder.objects.create(
+            user=self.user,
+            title="Morning Sync",
+            event_datetime=now - timedelta(minutes=5),
+            advance_notice_minutes=0,
+            reminder_datetime=now - timedelta(minutes=5),
+            input_method="voice",
+            status="scheduled",
+        )
+        upcoming = Reminder.objects.create(
+            user=self.user,
+            title="Evening Call",
+            event_datetime=now + timedelta(hours=2),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(hours=1, minutes=55),
+            input_method="text",
+            status="scheduled",
+        )
+
+        res_api = self.client.get(reverse("recent_reminders_json"))
+        self.assertEqual(res_api.status_code, 200)
+        items = res_api.json()["recent_reminders"]
+        by_id = {item["id"]: item for item in items}
+
+        happened.refresh_from_db()
+        self.assertEqual(happened.status, "completed")
+        self.assertEqual(by_id[happened.id]["section"], "happened")
+        self.assertFalse(by_id[happened.id]["is_upcoming"])
+        self.assertEqual(by_id[happened.id]["status_label"], "Event Happened")
+
+        self.assertEqual(by_id[upcoming.id]["section"], "upcoming")
+        self.assertTrue(by_id[upcoming.id]["is_upcoming"])
+        self.assertEqual(by_id[upcoming.id]["status_label"], "Upcoming")
+
+        html = self.client.get(self.url).content.decode("utf-8")
+        self.assertIn("Upcoming Events", html)
+        self.assertIn("Event Happened", html)
+        self.assertNotIn("No upcoming events", html)
+
+        # Deleting upcoming leaves only happened events + "No upcoming events" message
+        upcoming.delete()
+        html_after = self.client.get(self.url).content.decode("utf-8")
+        self.assertIn("No upcoming events", html_after)
+        self.assertIn("Event Happened", html_after)
 
 
 class TwilioAndN8nIntegrationTests(TestCase):

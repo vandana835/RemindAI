@@ -1065,6 +1065,57 @@ textarea:focus {
     max-height: 580px;
     overflow-y: auto;
     padding-right: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.reminders-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.section-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.section-title {
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+
+.section-title-upcoming {
+    color: #67e8f9;
+}
+
+.section-title-happened {
+    color: #6ee7b7;
+}
+
+.section-count {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: rgba(34, 211, 238, 0.14);
+    border: 1px solid rgba(34, 211, 238, 0.3);
+    color: #67e8f9;
+}
+
+.section-count-happened {
+    background: var(--emerald-soft);
+    border-color: rgba(16, 185, 129, 0.35);
+    color: #6ee7b7;
+}
+
+.section-empty {
+    padding: 18px 14px;
 }
 
 .reminders-list::-webkit-scrollbar {
@@ -1108,8 +1159,13 @@ textarea:focus {
     transform: translateY(-1px);
 }
 
+.reminder-card.status-upcoming {
+    border-left-color: var(--indigo);
+}
+
 .reminder-card.status-completed {
     border-left-color: var(--emerald);
+    background: rgba(16, 185, 129, 0.05);
 }
 
 .reminder-card.status-cancelled {
@@ -1145,7 +1201,8 @@ textarea:focus {
     border: 1px solid rgba(34, 211, 238, 0.3);
 }
 
-.status-badge-scheduled {
+.status-badge-scheduled,
+.status-badge-upcoming {
     background: rgba(99, 102, 241, 0.2);
     color: #c7d2fe;
     border-color: rgba(129, 140, 248, 0.38);

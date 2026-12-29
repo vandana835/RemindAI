@@ -1,0 +1,467 @@
+{
+  "name": "RemindAI - Automated Interactive Call Reminder (Twilio)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "remindai-reminder",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d27b11b1-70cd-4ffe-9e6a-2a80f95fb032",
+      "name": "Receive Reminder (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "cca68e86-6aa2-47c3-9b56-e5826449723e"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-not-delete",
+              "leftValue": "={{ $('Receive Reminder (Webhook)').item.json.body?.action ?? 'create' }}",
+              "rightValue": "delete",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "43a5cd45-9212-4b09-8d30-f494302a2b67",
+      "name": "Should Schedule Call?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ $('Receive Reminder (Webhook)').item.json.body?.reminder_datetime }}"
+      },
+      "id": "f2fde230-18d5-4a03-95dd-a3aa234e45e4",
+      "name": "Wait Until Reminder Time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        -20
+      ],
+      "webhookId": "f16ba770-646e-41f6-ab1d-c166eceda9a6"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-has-phone",
+              "leftValue": "={{ ($('Receive Reminder (Webhook)').item.json.body?.phone_number ?? '').trim() }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5cd96885-57eb-451c-814a-783a3fe0cdf6",
+      "name": "Has Phone Number?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/YOUR_TWILIO_ACCOUNT_SID/Calls.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ ($('Receive Reminder (Webhook)').item.json.body?.phone_number ?? '').trim() }}"
+            },
+            {
+              "name": "From",
+              "value": "+1YOUR_TWILIO_PHONE_NUMBER"
+            },
+            {
+              "name": "Url",
+              "value": "={{ (() => {\n  // Build hosted TwiML webhook URL (required for Twilio Trial accounts)\n  const item = $('Receive Reminder (Webhook)').item.json;\n  const payload = item.body ?? item;\n  const host = item.headers?.host || 'vandana2001.app.n8n.cloud';\n  const title = payload.title || 'Reminder';\n  const eventTime = payload.event_time_display || '';\n  const msg = payload.spoken_message || ('Hello! This is your RemindAI assistant. Reminder: you have ' + title + (eventTime ? ' at ' + eventTime : '') + '.');\n  let url = 'https://' + host + '/webhook/remindai-voice-start?rid=' + encodeURIComponent(payload.reminder_id || '') + '&title=' + encodeURIComponent(title) + '&msg=' + encodeURIComponent(msg);\n  if (payload.complete_url) {\n    url += '&complete_url=' + encodeURIComponent(payload.complete_url);\n  }\n  return url;\n})() }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "8113f99c-f52e-4ddf-8391-919f6baf18ef",
+      "name": "Place Twilio Voice Call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        -40
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "remindai-voice-start",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "93668681-ca7b-4ab6-98fb-99ee65fe6da7",
+      "name": "Twilio Voice Start (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        160
+      ],
+      "webhookId": "bcfc4725-bf37-4658-a397-cee344c257b9"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ (() => {\n  // Speak reminder and gather spoken confirmation from the caller\n  const item = $('Twilio Voice Start (Webhook)').item.json;\n  const query = item.query ?? {};\n  const host = item.headers?.host || 'vandana2001.app.n8n.cloud';\n  const escapeXml = (s) => String(s || '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&apos;');\n  const title = query.title || 'Reminder';\n  const msg = query.msg || ('Hello! This is your RemindAI assistant. You have ' + title + '.');\n  const rid = query.rid || '';\n  let replyUrl = 'https://' + host + '/webhook/remindai-call-reply?rid=' + encodeURIComponent(rid) + '&title=' + encodeURIComponent(title) + '&msg=' + encodeURIComponent(msg);\n  if (query.complete_url) {\n    replyUrl += '&complete_url=' + encodeURIComponent(query.complete_url);\n  }\n  return '<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"speech\" language=\"en-IN\" speechTimeout=\"auto\" timeout=\"7\" action=\"' + escapeXml(replyUrl) + '\" method=\"POST\"><Say voice=\"Polly.Aditi\" language=\"en-IN\">' + escapeXml(msg) + '</Say></Gather><Say voice=\"Polly.Aditi\" language=\"en-IN\">No response received. Have a productive day. Goodbye!</Say><Hangup/></Response>';\n})() }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "2150d5dc-75c1-4483-b2c6-09234a9fe6e1",
+      "name": "Respond Start TwiML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        260,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "remindai-call-reply",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "9acda9a5-094e-42bd-b7e9-b878f094505f",
+      "name": "Twilio Speech Reply (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        320
+      ],
+      "webhookId": "7e73eb6f-d06b-451f-b5f7-654c13e76c95"
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "cond-repeat",
+                    "leftValue": "={{ $('Twilio Speech Reply (Webhook)').item.json.body?.SpeechResult ?? $('Twilio Speech Reply (Webhook)').item.json.query?.SpeechResult ?? '' }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "regex"
+                    },
+                    "rightValue": "\\b(repeat|again|what|pardon|sorry|didn't hear|dubara|phir)\\b"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Repeat Request"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "ignoreCase": true,
+          "renameFallbackOutput": "Thank You or Default"
+        }
+      },
+      "id": "75a16407-665c-466f-a384-c7e72f2105de",
+      "name": "Route Speech Reply",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        240,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ (() => {\n  // Repeat reminder speech and gather another spoken reply\n  const item = $('Twilio Speech Reply (Webhook)').item.json;\n  const query = item.query ?? {};\n  const host = item.headers?.host || 'vandana2001.app.n8n.cloud';\n  const escapeXml = (s) => String(s || '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&apos;');\n  const msg = query.msg || 'You have an upcoming reminder.';\n  const title = query.title || 'Reminder';\n  const rid = query.rid || '';\n  let repeatUrl = 'https://' + host + '/webhook/remindai-call-reply?rid=' + encodeURIComponent(rid) + '&title=' + encodeURIComponent(title) + '&msg=' + encodeURIComponent(msg);\n  if (query.complete_url) {\n    repeatUrl += '&complete_url=' + encodeURIComponent(query.complete_url);\n  }\n  return '<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"speech\" language=\"en-IN\" speechTimeout=\"auto\" timeout=\"7\" action=\"' + escapeXml(repeatUrl) + '\" method=\"POST\"><Say voice=\"Polly.Aditi\" language=\"en-IN\">' + escapeXml('Sure, repeating your reminder. ' + msg) + '</Say></Gather><Say voice=\"Polly.Aditi\" language=\"en-IN\">Alright, wishing you a great day ahead. Goodbye!</Say><Hangup/></Response>';\n})() }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "cc472320-56b1-42f1-9886-0f267626549e",
+      "name": "Respond Repeat TwiML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        520,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Aditi\" language=\"en-IN\">You&apos;re welcome! Wishing you a great time ahead. Goodbye!</Say><Hangup/></Response>",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "71c01173-a924-40a7-b32a-3af2ee6ada0e",
+      "name": "Respond Goodbye TwiML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        520,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-complete-url",
+              "leftValue": "={{ ($('Twilio Speech Reply (Webhook)').item.json.query?.complete_url ?? '').trim() }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "577c631f-2b81-4d50-b5d0-7fe15dda1d6d",
+      "name": "Has Django Callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        760,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Twilio Speech Reply (Webhook)').item.json.query?.complete_url }}",
+        "authentication": "none",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "deedcc87-9ba3-4ff9-ad13-62b8c58b78a7",
+      "name": "Mark Completed in Django",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Receive Reminder (Webhook)": {
+      "main": [
+        [
+          {
+            "node": "Should Schedule Call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Schedule Call?": {
+      "main": [
+        [
+          {
+            "node": "Wait Until Reminder Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Until Reminder Time": {
+      "main": [
+        [
+          {
+            "node": "Has Phone Number?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Phone Number?": {
+      "main": [
+        [
+          {
+            "node": "Place Twilio Voice Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio Voice Start (Webhook)": {
+      "main": [
+        [
+          {
+            "node": "Respond Start TwiML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio Speech Reply (Webhook)": {
+      "main": [
+        [
+          {
+            "node": "Route Speech Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Speech Reply": {
+      "main": [
+        [
+          {
+            "node": "Respond Repeat TwiML",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Goodbye TwiML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Goodbye TwiML": {
+      "main": [
+        [
+          {
+            "node": "Has Django Callback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Django Callback?": {
+      "main": [
+        [
+          {
+            "node": "Mark Completed in Django",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

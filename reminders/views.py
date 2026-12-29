@@ -1,0 +1,740 @@
+
+from datetime import datetime, timedelta
+import re
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+from django.contrib.auth.decorators import login_required
+from django.db import IntegrityError
+from django.http import HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
+from .command_processor import extract_advance_notice
+from .date_time_processor import extract_event_datetime
+from .models import Reminder, UserProfile
+from .n8n_service import (
+    get_user_phone_number,
+    send_reminder_to_n8n,
+    send_reminder_to_n8n_with_detail,
+)
+from .reminder_service import save_reminder
+from .twilio_service import (
+    build_spoken_message,
+    build_twiml_greeting,
+    build_twiml_reply,
+    verify_reminder_token,
+)
+
+
+CONFIRM_ANSWERS = {
+    "yes",
+    "yes please",
+    "yes confirm",
+    "confirm",
+    "confirm it",
+    "ok",
+    "okay",
+    "sure",
+    "haan",
+    "han",
+    "ji",
+    "save",
+    "save it",
+}
+
+CANCEL_ANSWERS = {
+    "no",
+    "no thanks",
+    "no cancel",
+    "cancel",
+    "cancel it",
+    "stop",
+    "nahi",
+    "na",
+}
+
+EVENT_NOUN_PATTERN = re.compile(
+    r"\b(?:meeting|appointment|call\s+with|class|exam|interview|flight|train|doctor|dentist|session|standup|webinar|event|party|dinner|lunch)\b",
+    re.IGNORECASE,
+)
+
+RELATIVE_OFFSET_PATTERN = re.compile(
+    r"(?:\b(?:in|after)\s+(?:\d+(?:\.\d+)?|one|two|three|four|five|ten|fifteen|twenty|thirty|half(?:\s+an?)?)\s*(?:minutes?|mins?|mints?|hours?|hrs?)\b"
+    r"|\b(?:\d+(?:\.\d+)?)\s*(?:minutes?|mins?|mints?|hours?|hrs?)\s+(?:later|from\s+now|baad)\b)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_answer(command):
+    return re.sub(r"[^\w\s]", "", command.lower()).strip()
+
+
+def extract_title(command):
+    patterns = [
+        r"\b(?:have|got)\s+(?:(?:an?|my|the)\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|for|\d)\b|[,.]|$)",
+        r"\bmy\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:is|on|at|in|after|tomorrow|today|tonight|before|\d)\b|[,.]|$)",
+        r"\bremind\s+me\s+(?:to|about|for)\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|\d)\b|[,.]|$)",
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, command, re.IGNORECASE)
+        if match:
+            cleaned = re.sub(
+                r"^to\s+", "", match.group(1).strip(), flags=re.IGNORECASE
+            ).strip()
+            if cleaned:
+                return cleaned.title()
+
+    return "Reminder"
+
+
+def _is_direct_relative_reminder(command):
+    """Return True when the user asked for a direct relative reminder."""
+    if not RELATIVE_OFFSET_PATTERN.search(command):
+        return False
+
+    if re.search(
+        r"\b(?:have|got)\s+(?:an?|my|the)\b|\bmy\s+\w+\s+is\b",
+        command,
+        re.IGNORECASE,
+    ):
+        return False
+
+    if EVENT_NOUN_PATTERN.search(command):
+        return False
+
+    return bool(
+        re.search(
+            r"\b(?:remind\s+me|call\s+me|alert\s+me|notify\s+me|set\s+(?:a\s+)?reminder|baad)\b",
+            command,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _format_notice_phrase(advance_minutes):
+    if advance_minutes == 0:
+        return "at the event time"
+    if advance_minutes == 60:
+        return "1 hour before"
+    if advance_minutes == 1:
+        return "1 minute before"
+    return f"{advance_minutes} minutes before"
+
+
+def _build_quick_options(pending_event, pending_reminder):
+    if pending_reminder:
+        return [
+            {"label": "Yes, Confirm", "value": "Yes", "variant": "confirm"},
+            {"label": "No, Cancel", "value": "No", "variant": "cancel"},
+        ]
+
+    if pending_event:
+        if isinstance(pending_event, dict):
+            event_datetime = datetime.fromisoformat(
+                pending_event["event_datetime"]
+            )
+        else:
+            event_datetime = datetime.fromisoformat(pending_event)
+
+        remaining_minutes = (
+            event_datetime - timezone.now()
+        ).total_seconds() / 60.0
+
+        options = []
+
+        if remaining_minutes > 0:
+            options.append({
+                "label": "At event time",
+                "value": "0 minutes",
+                "variant": "choice",
+            })
+
+        presets = [
+            (1, "1 min before", "1 minute before", remaining_minutes <= 10),
+            (2, "2 min before", "2 minutes before", remaining_minutes <= 20),
+            (5, "5 min before", "5 minutes before", True),
+            (10, "10 min before", "10 minutes before", True),
+            (15, "15 min before", "15 minutes before", True),
+            (30, "30 min before", "30 minutes before", True),
+            (60, "1 hour before", "1 hour before", True),
+        ]
+
+        for minutes, label, value, allowed in presets:
+            if allowed and remaining_minutes > (minutes + 0.2):
+                options.append({
+                    "label": label,
+                    "value": value,
+                    "variant": "choice",
+                })
+
+        options.append({
+            "label": "Cancel",
+            "value": "cancel",
+            "variant": "cancel",
+        })
+
+        return options
+
+    return []
+
+
+def _get_stage(pending_event, pending_reminder):
+    if pending_reminder:
+        return "confirm"
+    if pending_event:
+        return "advance_notice"
+    return "idle"
+
+
+def _get_recent_reminders(user, limit=10):
+    india_tz = ZoneInfo("Asia/Kolkata")
+
+    reminders = Reminder.objects.filter(
+        user=user
+    ).order_by("-created_at", "-id")[:limit]
+
+    items = []
+
+    for reminder in reminders:
+        rem_dt = timezone.localtime(
+            reminder.reminder_datetime, india_tz
+        )
+        evt_dt = timezone.localtime(
+            reminder.event_datetime, india_tz
+        )
+
+        if reminder.advance_notice_minutes == 0:
+            notice_label = "At event time"
+        elif reminder.advance_notice_minutes == 60:
+            notice_label = "1 hr before"
+        else:
+            notice_label = (
+                f"{reminder.advance_notice_minutes} min before"
+            )
+
+        items.append({
+            "id": reminder.id,
+            "title": reminder.title,
+            "status": reminder.status,
+            "status_label": reminder.get_status_display(),
+            "input_method": reminder.input_method,
+            "input_method_label": reminder.get_input_method_display(),
+            "advance_notice_minutes": reminder.advance_notice_minutes,
+            "notice_label": notice_label,
+            "reminder_time": rem_dt.strftime("%d %b %Y, %I:%M %p"),
+            "event_time": evt_dt.strftime("%d %b %Y, %I:%M %p"),
+            "event_datetime_local": evt_dt.strftime("%Y-%m-%dT%H:%M"),
+            "edit_url": reverse("edit_reminder", args=[reminder.id]),
+            "delete_url": reverse("delete_reminder", args=[reminder.id]),
+        })
+
+    return items
+
+
+@login_required
+def reminder_home(request):
+    response = ""
+
+    if request.method == "POST":
+        command = request.POST.get("command", "").strip()
+
+        raw_input_method = request.POST.get(
+            "input_method", "text"
+        ).strip().lower()
+
+        input_method = (
+            raw_input_method
+            if raw_input_method in {"voice", "text"}
+            else "text"
+        )
+
+        pending_event = request.session.get("pending_event")
+        pending_reminder = request.session.get("pending_reminder")
+
+        # Step 1: Handle confirmation
+        if pending_reminder:
+            answer = _normalize_answer(command)
+
+            if answer in CONFIRM_ANSWERS:
+                effective_method = pending_reminder.get(
+                    "input_method", input_method
+                )
+
+                if input_method == "voice":
+                    effective_method = "voice"
+
+                # Save reminder in the database
+                reminder, message = save_reminder(
+                    user=request.user,
+                    title=pending_reminder.get("title", "Reminder"),
+                    event_datetime=datetime.fromisoformat(
+                        pending_reminder["event_datetime"]
+                    ),
+                    advance_notice_minutes=pending_reminder["advance_minutes"],
+                    input_method=effective_method,
+                )
+
+                # Send saved reminder details to n8n
+                if reminder:
+                    phone_number = get_user_phone_number(request.user)
+                    if not phone_number:
+                        message += (
+                            " Add your phone number in the Recent Reminders "
+                            "panel to receive Twilio calls."
+                        )
+                    else:
+                        n8n_sent, n8n_detail = send_reminder_to_n8n_with_detail(
+                            reminder, action="create"
+                        )
+
+                        if n8n_sent:
+                            reminder.status = "scheduled"
+                            reminder.save(update_fields=["status", "updated_at"])
+                            message += f" {n8n_detail}"
+                        else:
+                            message += f" However, {n8n_detail}"
+
+                response = message
+                del request.session["pending_reminder"]
+
+            elif answer in CANCEL_ANSWERS:
+                del request.session["pending_reminder"]
+                response = (
+                    "Your reminder has been cancelled. Nothing was saved."
+                )
+
+            else:
+                response = (
+                    "Please reply Yes to confirm or No to cancel."
+                )
+
+        # Step 2: Handle advance notice response
+        elif pending_event:
+            answer = _normalize_answer(command)
+
+            if answer in CANCEL_ANSWERS or answer in {
+                "reset", "start over"
+            }:
+                del request.session["pending_event"]
+                response = (
+                    "Reminder setup cancelled. Tell me your new reminder anytime."
+                )
+
+            else:
+                advance_minutes = extract_advance_notice(
+                    command, require_before_keyword=False
+                )
+
+                if advance_minutes is None:
+                    response = (
+                        "Please specify how early I should call you. "
+                        "For example, 30 minutes, 1 hour, or at event time."
+                    )
+
+                else:
+                    if isinstance(pending_event, dict):
+                        event_datetime = datetime.fromisoformat(
+                            pending_event["event_datetime"]
+                        )
+                        title = pending_event["title"]
+                        prev_method = pending_event.get(
+                            "input_method", "text"
+                        )
+                    else:
+                        event_datetime = datetime.fromisoformat(
+                            pending_event
+                        )
+                        title = "Reminder"
+                        prev_method = "text"
+
+                    reminder_datetime = event_datetime - timedelta(
+                        minutes=advance_minutes
+                    )
+
+                    if reminder_datetime <= timezone.now():
+                        response = (
+                            f"{_format_notice_phrase(advance_minutes).capitalize()} "
+                            f"puts the reminder time in the past "
+                            f"(event is at "
+                            f"{event_datetime.strftime('%d %B %Y, %I:%M %p')}). "
+                            "Please choose a shorter notice or At event time."
+                        )
+
+                    else:
+                        effective_method = (
+                            "voice"
+                            if "voice" in {prev_method, input_method}
+                            else "text"
+                        )
+
+                        request.session["pending_reminder"] = {
+                            "title": title,
+                            "event_datetime": event_datetime.isoformat(),
+                            "advance_minutes": advance_minutes,
+                            "input_method": effective_method,
+                        }
+
+                        del request.session["pending_event"]
+
+                        response = (
+                            f"{title}: Your reminder call will be at "
+                            f"{reminder_datetime.strftime('%d %B %Y, %I:%M %p')} "
+                            f"({_format_notice_phrase(advance_minutes)}). "
+                            "Would you like to confirm this reminder? Reply Yes or No."
+                        )
+
+        # Step 3: Handle a new command
+        else:
+            if not command:
+                response = "Please enter your reminder command."
+
+            else:
+                event_datetime = extract_event_datetime(command)
+
+                advance_minutes = extract_advance_notice(
+                    command, require_before_keyword=True
+                )
+
+                title = extract_title(command)
+
+                if not event_datetime:
+                    response = "Please provide the event date and time."
+
+                elif event_datetime <= timezone.now():
+                    response = (
+                        "That event date and time is in the past. "
+                        "Please provide a future date and time."
+                    )
+
+                else:
+                    if (
+                        advance_minutes is None
+                        and _is_direct_relative_reminder(command)
+                    ):
+                        advance_minutes = 0
+
+                    if advance_minutes is None:
+                        request.session["pending_event"] = {
+                            "title": title,
+                            "event_datetime": event_datetime.isoformat(),
+                            "input_method": input_method,
+                        }
+
+                        response = (
+                            f"Your {title.lower()} is on "
+                            f"{event_datetime.strftime('%d %B %Y, %I:%M %p')}. "
+                            "When should I call you before this event?"
+                        )
+
+                    else:
+                        reminder_datetime = event_datetime - timedelta(
+                            minutes=advance_minutes
+                        )
+
+                        if reminder_datetime <= timezone.now():
+                            request.session["pending_event"] = {
+                                "title": title,
+                                "event_datetime": event_datetime.isoformat(),
+                                "input_method": input_method,
+                            }
+
+                            response = (
+                                f"{_format_notice_phrase(advance_minutes).capitalize()} "
+                                f"puts the reminder time in the past for "
+                                f"{event_datetime.strftime('%d %B %Y, %I:%M %p')}. "
+                                "When should I call you before this event?"
+                            )
+
+                        else:
+                            request.session["pending_reminder"] = {
+                                "title": title,
+                                "event_datetime": event_datetime.isoformat(),
+                                "advance_minutes": advance_minutes,
+                                "input_method": input_method,
+                            }
+
+                            response = (
+                                f"{title}: Your reminder call will be at "
+                                f"{reminder_datetime.strftime('%d %B %Y, %I:%M %p')} "
+                                f"({_format_notice_phrase(advance_minutes)}). "
+                                "Would you like to confirm this reminder? Reply Yes or No."
+                            )
+
+    pending_event = request.session.get("pending_event")
+    pending_reminder = request.session.get("pending_reminder")
+
+    quick_options = _build_quick_options(
+        pending_event, pending_reminder
+    )
+
+    stage = _get_stage(pending_event, pending_reminder)
+    recent_reminders = _get_recent_reminders(request.user)
+    user_phone = get_user_phone_number(request.user)
+
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return JsonResponse({
+            "response": response,
+            "stage": stage,
+            "quick_options": quick_options if response else [],
+            "recent_reminders": recent_reminders,
+            "user_phone": user_phone,
+        })
+
+    return render(
+        request,
+        "reminders/home.html",
+        {
+            "response": response,
+            "stage": stage,
+            "quick_options": quick_options if response else [],
+            "recent_reminders": recent_reminders,
+            "user_phone": user_phone,
+        },
+    )
+
+
+@login_required
+@require_POST
+def edit_reminder(request, reminder_id):
+    reminder = get_object_or_404(
+        Reminder, id=reminder_id, user=request.user
+    )
+
+    india_tz = ZoneInfo("Asia/Kolkata")
+    is_ajax = (
+        request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    )
+
+    raw_event_dt = request.POST.get(
+        "event_datetime", ""
+    ).strip()
+
+    raw_advance = request.POST.get(
+        "advance_notice_minutes", ""
+    ).strip()
+
+    raw_title = request.POST.get("title", "").strip()
+
+    if not raw_event_dt:
+        error = "Please provide an event date and time."
+        return (
+            JsonResponse({"ok": False, "error": error}, status=400)
+            if is_ajax
+            else redirect("reminder_home")
+        )
+
+    try:
+        parsed_dt = datetime.fromisoformat(raw_event_dt)
+    except ValueError:
+        error = "Invalid date and time format."
+        return (
+            JsonResponse({"ok": False, "error": error}, status=400)
+            if is_ajax
+            else redirect("reminder_home")
+        )
+
+    if timezone.is_naive(parsed_dt):
+        event_datetime = timezone.make_aware(
+            parsed_dt, india_tz
+        )
+    else:
+        event_datetime = parsed_dt.astimezone(india_tz)
+
+    if raw_advance == "":
+        advance_minutes = reminder.advance_notice_minutes
+    else:
+        try:
+            advance_minutes = int(raw_advance)
+        except ValueError:
+            error = "Advance notice must be a whole number of minutes."
+            return (
+                JsonResponse({"ok": False, "error": error}, status=400)
+                if is_ajax
+                else redirect("reminder_home")
+            )
+
+    if advance_minutes < 0:
+        error = "Advance notice cannot be negative."
+        return (
+            JsonResponse({"ok": False, "error": error}, status=400)
+            if is_ajax
+            else redirect("reminder_home")
+        )
+
+    reminder_datetime = event_datetime - timedelta(
+        minutes=advance_minutes
+    )
+
+    if reminder_datetime <= timezone.now():
+        error = "Reminder call time must be in the future."
+        return (
+            JsonResponse({"ok": False, "error": error}, status=400)
+            if is_ajax
+            else redirect("reminder_home")
+        )
+
+    if raw_title:
+        reminder.title = raw_title[:255]
+
+    reminder.event_datetime = event_datetime
+    reminder.advance_notice_minutes = advance_minutes
+    reminder.reminder_datetime = reminder_datetime
+    reminder.status = "pending"
+    reminder.save()
+
+    n8n_sent = send_reminder_to_n8n(reminder, action="update")
+    if n8n_sent:
+        reminder.status = "scheduled"
+        reminder.save(update_fields=["status", "updated_at"])
+
+    if is_ajax:
+        return JsonResponse({
+            "ok": True,
+            "message": f"Updated '{reminder.title}' successfully.",
+            "recent_reminders": _get_recent_reminders(request.user),
+        })
+
+    return redirect("reminder_home")
+
+
+@login_required
+@require_POST
+def delete_reminder(request, reminder_id):
+    reminder = get_object_or_404(
+        Reminder, id=reminder_id, user=request.user
+    )
+
+    title = reminder.title
+    send_reminder_to_n8n(reminder, action="delete")
+    reminder.delete()
+
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return JsonResponse({
+            "ok": True,
+            "message": f"Deleted '{title}'.",
+            "recent_reminders": _get_recent_reminders(request.user),
+        })
+
+    return redirect("reminder_home")
+
+
+@login_required
+@require_POST
+def update_phone_number(request):
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    raw_phone = request.POST.get("phone_number", "").strip()
+    normalized = re.sub(r"[\s\-()]+", "", raw_phone)
+
+    if not re.fullmatch(r"\+\d{8,15}", normalized):
+        error = "Enter phone with country code, e.g. +919876543210."
+        return (
+            JsonResponse({"ok": False, "error": error}, status=400)
+            if is_ajax
+            else redirect("reminder_home")
+        )
+
+    try:
+        UserProfile.objects.update_or_create(
+            user=request.user,
+            defaults={"phone_number": normalized},
+        )
+    except IntegrityError:
+        error = "This phone number is already linked to another account."
+        return (
+            JsonResponse({"ok": False, "error": error}, status=400)
+            if is_ajax
+            else redirect("reminder_home")
+        )
+
+    if is_ajax:
+        return JsonResponse({
+            "ok": True,
+            "phone_number": normalized,
+            "message": "Call phone number saved.",
+        })
+    return redirect("reminder_home")
+
+
+@csrf_exempt
+def twilio_voice_twiml(request, reminder_id):
+    token = request.GET.get("token", "")
+    if not verify_reminder_token(reminder_id, token):
+        return HttpResponse("Unauthorized", status=403)
+
+    reminder = Reminder.objects.filter(id=reminder_id).first()
+    if not reminder or reminder.status == "cancelled":
+        twiml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response><Say>This reminder is no longer active. Goodbye!</Say><Hangup/></Response>"
+        )
+        return HttpResponse(twiml, content_type="application/xml")
+
+    reply_path = reverse("twilio_voice_reply", args=[reminder.id])
+    reply_url = f"{request.build_absolute_uri(reply_path)}?{urlencode({'token': token})}"
+    twiml = build_twiml_greeting(build_spoken_message(reminder), reply_url)
+    return HttpResponse(twiml, content_type="application/xml")
+
+
+@csrf_exempt
+@require_POST
+def twilio_voice_reply(request, reminder_id):
+    token = request.GET.get("token", "")
+    if not verify_reminder_token(reminder_id, token):
+        return HttpResponse("Unauthorized", status=403)
+
+    reminder = get_object_or_404(Reminder, id=reminder_id)
+    speech_result = request.POST.get("SpeechResult", "")
+    reply_path = reverse("twilio_voice_reply", args=[reminder.id])
+    reply_url = f"{request.build_absolute_uri(reply_path)}?{urlencode({'token': token})}"
+
+    twiml, completed = build_twiml_reply(
+        speech_result,
+        build_spoken_message(reminder),
+        reply_url,
+    )
+    if completed and reminder.status != "completed":
+        reminder.status = "completed"
+        reminder.save(update_fields=["status", "updated_at"])
+
+    return HttpResponse(twiml, content_type="application/xml")
+
+
+def reminder_status_api(request, reminder_id):
+    token = request.GET.get("token", "")
+    if not verify_reminder_token(reminder_id, token):
+        return JsonResponse({"error": "Unauthorized"}, status=403)
+
+    reminder = Reminder.objects.filter(id=reminder_id).first()
+    if not reminder:
+        return JsonResponse({"exists": False, "status": "deleted"}, status=404)
+
+    return JsonResponse({
+        "exists": True,
+        "id": reminder.id,
+        "status": reminder.status,
+        "reminder_datetime": timezone.localtime(
+            reminder.reminder_datetime, ZoneInfo("Asia/Kolkata")
+        ).isoformat(),
+        "spoken_message": build_spoken_message(reminder),
+    })
+
+
+@csrf_exempt
+@require_POST
+def reminder_complete_api(request, reminder_id):
+    token = request.GET.get("token", "")
+    if not verify_reminder_token(reminder_id, token):
+        return JsonResponse({"error": "Unauthorized"}, status=403)
+
+    reminder = Reminder.objects.filter(id=reminder_id).first()
+    if not reminder:
+        return JsonResponse({"ok": False, "status": "deleted"}, status=404)
+
+    reminder.status = "completed"
+    reminder.save(update_fields=["status", "updated_at"])
+    return JsonResponse({"ok": True, "status": reminder.status})

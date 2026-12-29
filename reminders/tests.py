@@ -1,0 +1,414 @@
+from datetime import timedelta
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from .command_processor import extract_advance_notice
+from .date_time_processor import extract_event_datetime
+from .models import Reminder, UserProfile
+from .n8n_service import send_reminder_to_n8n, send_reminder_to_n8n_with_detail
+from .twilio_service import sign_reminder_id
+from .views import extract_title
+
+
+class ParserTests(TestCase):
+    def test_relative_5_minutes_is_not_treated_as_advance_notice_in_initial_command(self):
+        for cmd in [
+            "Remind me in 5 minutes",
+            "I have a meeting after 5 minutes",
+            "Call me 5 minutes later",
+            "5 mint baad reminder lga do",
+        ]:
+            self.assertIsNone(
+                extract_advance_notice(cmd, require_before_keyword=True),
+                f"Should not treat relative offset in {cmd!r} as advance notice",
+            )
+            dt = extract_event_datetime(cmd)
+            self.assertIsNotNone(dt, f"Should extract datetime from {cmd!r}")
+            self.assertGreater(dt, timezone.now())
+
+    def test_explicit_before_phrase_extracts_advance_notice(self):
+        self.assertEqual(
+            extract_advance_notice(
+                "I have a meeting tomorrow at 4 PM, call me 30 minutes before",
+                require_before_keyword=True,
+            ),
+            30,
+        )
+        self.assertEqual(
+            extract_advance_notice("At event time", require_before_keyword=False),
+            0,
+        )
+        self.assertEqual(
+            extract_advance_notice("30 minutes", require_before_keyword=False),
+            30,
+        )
+
+    def test_extract_title_handles_imp_meeting_without_article(self):
+        self.assertEqual(
+            extract_title("I have imp meeting at 11:30 AM, call me 5 min before"),
+            "Imp Meeting",
+        )
+        self.assertEqual(
+            extract_title("I have to call mom at 5 PM"),
+            "Call Mom",
+        )
+
+
+class ReminderFlowTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester", password="secret")
+        UserProfile.objects.create(user=self.user, phone_number="+919876543210")
+        self.client.force_login(self.user)
+        self.url = reverse("reminder_home")
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_five_minute_relative_reminder_saves_via_ajax_and_quick_options(self, mock_n8n):
+        res1 = self.client.post(
+            self.url,
+            {"command": "Remind me in 5 minutes", "input_method": "voice"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res1.status_code, 200)
+        data1 = res1.json()
+        self.assertEqual(data1["stage"], "confirm")
+        values = [opt["value"] for opt in data1["quick_options"]]
+        self.assertEqual(values, ["Yes", "No"])
+
+        res2 = self.client.post(
+            self.url,
+            {"command": "Yes", "input_method": "text"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res2.status_code, 200)
+        data2 = res2.json()
+        self.assertIn("Reminder saved successfully.", data2["response"])
+        self.assertIn("Call scheduled via n8n!", data2["response"])
+        self.assertEqual(data2["stage"], "idle")
+
+        reminder = Reminder.objects.get(user=self.user)
+        self.assertEqual(reminder.advance_notice_minutes, 0)
+        self.assertEqual(reminder.input_method, "voice")
+        self.assertEqual(reminder.status, "scheduled")
+        self.assertGreater(reminder.reminder_datetime, timezone.now())
+        mock_n8n.assert_called_once()
+
+    def test_event_five_minutes_away_filters_past_quick_options(self):
+        res1 = self.client.post(
+            self.url,
+            {"command": "I have a meeting in 5 minutes", "input_method": "text"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res1.status_code, 200)
+        data1 = res1.json()
+        self.assertEqual(data1["stage"], "advance_notice")
+        values = [opt["value"] for opt in data1["quick_options"]]
+        self.assertIn("0 minutes", values)
+        self.assertNotIn("30 minutes before", values)
+
+        res_bad = self.client.post(
+            self.url,
+            {"command": "30 minutes before", "input_method": "text"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_bad.status_code, 200)
+        self.assertIn("in the past", res_bad.json()["response"])
+        self.assertEqual(res_bad.json()["stage"], "advance_notice")
+
+        res_good = self.client.post(
+            self.url,
+            {"command": "2 minutes before", "input_method": "text"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_good.status_code, 200)
+        self.assertEqual(res_good.json()["stage"], "confirm")
+
+    def test_future_event_offers_30_min_before_and_confirm_options(self):
+        res1 = self.client.post(
+            self.url,
+            {"command": "I have a dentist appointment tomorrow at 4 PM", "input_method": "text"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        data1 = res1.json()
+        self.assertEqual(data1["stage"], "advance_notice")
+        self.assertIn("30 minutes before", [opt["value"] for opt in data1["quick_options"]])
+
+        res2 = self.client.post(
+            self.url,
+            {"command": "30 minutes before", "input_method": "text"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        data2 = res2.json()
+        self.assertEqual(data2["stage"], "confirm")
+        self.assertEqual([opt["value"] for opt in data2["quick_options"]], ["Yes", "No"])
+
+    def test_home_html_contains_no_inline_or_internal_css(self):
+        res = self.client.get(self.url)
+        self.assertEqual(res.status_code, 200)
+        html = res.content.decode("utf-8")
+        self.assertNotIn("<style", html.lower())
+        self.assertNotIn("style=", html.lower())
+        self.assertIn("auto-proceed-toggle", html)
+        self.assertIn("mic-button", html)
+        self.assertIn("live-mic-button", html)
+        self.assertIn("reminders-list", html)
+        self.assertIn("phone-form", html)
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_recent_reminders_list_shows_only_current_users_newest_first(self, mock_n8n):
+        other_user = User.objects.create_user(username="other", password="secret")
+        now = timezone.now()
+        Reminder.objects.create(
+            user=other_user,
+            title="Other Secret",
+            event_datetime=now + timedelta(hours=2),
+            advance_notice_minutes=15,
+            reminder_datetime=now + timedelta(hours=1, minutes=45),
+            input_method="text",
+        )
+        Reminder.objects.create(
+            user=self.user,
+            title="Morning Standup",
+            event_datetime=now + timedelta(hours=3),
+            advance_notice_minutes=10,
+            reminder_datetime=now + timedelta(hours=2, minutes=50),
+            input_method="voice",
+        )
+        Reminder.objects.create(
+            user=self.user,
+            title="Doctor Visit",
+            event_datetime=now + timedelta(hours=5),
+            advance_notice_minutes=30,
+            reminder_datetime=now + timedelta(hours=4, minutes=30),
+            input_method="text",
+        )
+
+        res = self.client.get(self.url)
+        html = res.content.decode("utf-8")
+        self.assertNotIn("Other Secret", html)
+        self.assertIn("Doctor Visit", html)
+        self.assertIn("Morning Standup", html)
+        self.assertLess(html.index("Doctor Visit"), html.index("Morning Standup"))
+
+        self.client.post(
+            self.url,
+            {"command": "Remind me to call mom in 5 minutes", "input_method": "voice"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        res_confirm = self.client.post(
+            self.url,
+            {"command": "Yes", "input_method": "voice"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        recent = res_confirm.json()["recent_reminders"]
+        self.assertEqual(len(recent), 3)
+        self.assertEqual(recent[0]["title"], "Call Mom")
+
+    @patch("reminders.views.send_reminder_to_n8n", return_value=True)
+    def test_edit_and_delete_reminder_enforces_ownership_and_future_validation(self, mock_n8n):
+        other_user = User.objects.create_user(username="other2", password="secret")
+        now = timezone.now()
+        own_reminder = Reminder.objects.create(
+            user=self.user,
+            title="Team Sync",
+            event_datetime=now + timedelta(hours=4),
+            advance_notice_minutes=15,
+            reminder_datetime=now + timedelta(hours=3, minutes=45),
+            input_method="text",
+        )
+        other_reminder = Reminder.objects.create(
+            user=other_user,
+            title="Private Task",
+            event_datetime=now + timedelta(hours=4),
+            advance_notice_minutes=15,
+            reminder_datetime=now + timedelta(hours=3, minutes=45),
+            input_method="text",
+        )
+
+        res_forbidden_edit = self.client.post(
+            reverse("edit_reminder", args=[other_reminder.id]),
+            {"event_datetime": (now + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M"), "advance_notice_minutes": "10"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_forbidden_edit.status_code, 404)
+
+        res_forbidden_del = self.client.post(
+            reverse("delete_reminder", args=[other_reminder.id]),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_forbidden_del.status_code, 404)
+
+        past_dt = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+        res_past = self.client.post(
+            reverse("edit_reminder", args=[own_reminder.id]),
+            {"event_datetime": past_dt, "advance_notice_minutes": "10"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_past.status_code, 400)
+        self.assertFalse(res_past.json()["ok"])
+
+        new_event_local = timezone.localtime(
+            now + timedelta(hours=6), ZoneInfo("Asia/Kolkata")
+        ).strftime("%Y-%m-%dT%H:%M")
+        res_ok = self.client.post(
+            reverse("edit_reminder", args=[own_reminder.id]),
+            {"title": "Updated Sync", "event_datetime": new_event_local, "advance_notice_minutes": "30"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertTrue(res_ok.json()["ok"])
+        own_reminder.refresh_from_db()
+        self.assertEqual(own_reminder.title, "Updated Sync")
+        self.assertEqual(own_reminder.advance_notice_minutes, 30)
+        self.assertEqual(own_reminder.status, "scheduled")
+        self.assertEqual(
+            own_reminder.reminder_datetime,
+            own_reminder.event_datetime - timedelta(minutes=30),
+        )
+
+        res_del = self.client.post(
+            reverse("delete_reminder", args=[own_reminder.id]),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_del.status_code, 200)
+        self.assertTrue(res_del.json()["ok"])
+        self.assertFalse(Reminder.objects.filter(id=own_reminder.id).exists())
+        self.assertEqual(len(res_del.json()["recent_reminders"]), 0)
+
+    def test_update_phone_number_and_missing_profile_safety(self):
+        no_profile_user = User.objects.create_user(username="noprofile", password="secret")
+        self.client.force_login(no_profile_user)
+
+        res_bad = self.client.post(
+            reverse("update_phone_number"),
+            {"phone_number": "9876543210"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_bad.status_code, 400)
+
+        res_ok = self.client.post(
+            reverse("update_phone_number"),
+            {"phone_number": "+91 98765 43211"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertEqual(res_ok.json()["phone_number"], "+919876543211")
+        self.assertEqual(no_profile_user.profile.phone_number, "+919876543211")
+
+        # Without profile does not crash send_reminder_to_n8n
+        user_without_profile = User.objects.create_user(username="bare", password="secret")
+        now = timezone.now()
+        rem = Reminder.objects.create(
+            user=user_without_profile,
+            title="Test",
+            event_datetime=now + timedelta(hours=1),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(minutes=55),
+            input_method="text",
+        )
+        self.assertFalse(send_reminder_to_n8n(rem))
+
+
+class TwilioAndN8nIntegrationTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="caller", password="secret")
+        UserProfile.objects.create(user=self.user, phone_number="+919876543210")
+        now = timezone.now()
+        self.reminder = Reminder.objects.create(
+            user=self.user,
+            title="Imp Meeting",
+            event_datetime=now + timedelta(hours=2),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(hours=1, minutes=55),
+            input_method="voice",
+        )
+        self.token = sign_reminder_id(self.reminder.id)
+
+    def test_twilio_twiml_greeting_and_thank_you_hangup(self):
+        # Unsigned requests are rejected
+        res_unauth = self.client.get(reverse("twilio_voice_twiml", args=[self.reminder.id]))
+        self.assertEqual(res_unauth.status_code, 403)
+
+        # Signed greeting returns Gather + Say with spoken message
+        res_greet = self.client.get(
+            reverse("twilio_voice_twiml", args=[self.reminder.id]),
+            {"token": self.token},
+        )
+        self.assertEqual(res_greet.status_code, 200)
+        self.assertEqual(res_greet["Content-Type"], "application/xml")
+        xml_greet = res_greet.content.decode("utf-8")
+        self.assertIn('<Gather input="speech"', xml_greet)
+        self.assertIn("Imp Meeting", xml_greet)
+
+        # Repeat request keeps Gather open
+        res_repeat = self.client.post(
+            f"{reverse('twilio_voice_reply', args=[self.reminder.id])}?token={self.token}",
+            {"SpeechResult": "Please repeat"},
+        )
+        self.assertEqual(res_repeat.status_code, 200)
+        self.assertIn('<Gather input="speech"', res_repeat.content.decode("utf-8"))
+        self.reminder.refresh_from_db()
+        self.assertEqual(self.reminder.status, "pending")
+
+        # Thank you response disconnects with Hangup and marks reminder completed
+        res_thanks = self.client.post(
+            f"{reverse('twilio_voice_reply', args=[self.reminder.id])}?token={self.token}",
+            {"SpeechResult": "Thank you"},
+        )
+        self.assertEqual(res_thanks.status_code, 200)
+        xml_thanks = res_thanks.content.decode("utf-8")
+        self.assertIn("<Hangup/>", xml_thanks)
+        self.assertNotIn("<Gather", xml_thanks)
+        self.reminder.refresh_from_db()
+        self.assertEqual(self.reminder.status, "completed")
+
+    @patch.dict("os.environ", {"N8N_WEBHOOK_URL": "https://example.n8n.cloud/webhook/test"})
+    @patch("reminders.n8n_service.requests.post")
+    def test_send_reminder_to_n8n_sends_spoken_message_and_phone(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_post.return_value = mock_resp
+
+        ok = send_reminder_to_n8n(self.reminder, action="create")
+        self.assertTrue(ok)
+        mock_post.assert_called_once()
+        sent_payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent_payload["action"], "create")
+        self.assertEqual(sent_payload["reminder_id"], self.reminder.id)
+        self.assertEqual(sent_payload["phone_number"], "+919876543210")
+        self.assertIn("Imp Meeting", sent_payload["spoken_message"])
+        self.assertIn("event_time_display", sent_payload)
+
+    @patch.dict("os.environ", {"N8N_WEBHOOK_URL": "https://example.n8n.cloud/webhook/test"})
+    @patch("reminders.n8n_service.requests.post")
+    def test_send_reminder_to_n8n_reports_404_inactive_workflow(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 404
+        http_err = __import__("requests").HTTPError(response=mock_resp)
+        mock_resp.raise_for_status.side_effect = http_err
+        mock_post.return_value = mock_resp
+
+        ok, detail = send_reminder_to_n8n_with_detail(self.reminder, action="create")
+        self.assertFalse(ok)
+        self.assertIn("404", detail)
+
+    def test_n8n_workflow_json_is_valid(self):
+        workflow_path = Path(__file__).resolve().parent.parent / "n8n" / "remindai_twilio_call_workflow.json"
+        self.assertTrue(workflow_path.exists())
+        data = json.loads(workflow_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["nodes"]), 13)
+        node_names = {node["name"] for node in data["nodes"]}
+        self.assertIn("Receive Reminder (Webhook)", node_names)
+        self.assertIn("Wait Until Reminder Time", node_names)
+        self.assertIn("Place Twilio Voice Call", node_names)
+        self.assertIn("Twilio Voice Start (Webhook)", node_names)
+        self.assertIn("Respond Start TwiML", node_names)
+        self.assertIn("Twilio Speech Reply (Webhook)", node_names)
+        self.assertIn("Route Speech Reply", node_names)
+        self.assertIn("Respond Goodbye TwiML", node_names)

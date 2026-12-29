@@ -802,7 +802,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     if (remindersList && remindersList.dataset.recentUrl) {
-        setInterval(refreshRecentReminders, 10000);
+        setInterval(refreshRecentReminders, 5000);
         document.addEventListener("visibilitychange", function () {
             if (document.visibilityState === "visible") {
                 refreshRecentReminders();

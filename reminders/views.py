@@ -14,7 +14,10 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .command_processor import extract_advance_notice
-from .date_time_processor import extract_event_datetime
+from .date_time_processor import (
+    extract_call_reschedule_datetime,
+    extract_event_datetime,
+)
 from .models import Reminder, UserProfile
 from .n8n_service import (
     get_user_phone_number,
@@ -26,6 +29,7 @@ from .twilio_service import (
     build_spoken_message,
     build_twiml_greeting,
     build_twiml_reply,
+    build_twiml_rescheduled,
     verify_reminder_token,
 )
 
@@ -654,7 +658,7 @@ def delete_reminder(request, reminder_id):
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
         return JsonResponse({
             "ok": True,
-            "message": f"Deleted '{title}'.",
+            "message": f"Cancelled and deleted '{title}'.",
             "recent_reminders": _get_recent_reminders(request.user),
         })
 
@@ -727,6 +731,19 @@ def recent_reminders_json(request):
     })
 
 
+def _expected_matches(reminder, raw_expected):
+    expected_str = (raw_expected or "").strip()
+    if not expected_str:
+        return True
+    try:
+        expected_dt = datetime.fromisoformat(expected_str)
+    except ValueError:
+        return True
+    if timezone.is_naive(expected_dt):
+        expected_dt = timezone.make_aware(expected_dt, ZoneInfo("Asia/Kolkata"))
+    return abs((reminder.reminder_datetime - expected_dt).total_seconds()) <= 5
+
+
 @csrf_exempt
 def twilio_voice_twiml(request, reminder_id):
     token = request.GET.get("token", "")
@@ -734,12 +751,30 @@ def twilio_voice_twiml(request, reminder_id):
         return HttpResponse("Unauthorized", status=403)
 
     reminder = Reminder.objects.filter(id=reminder_id).first()
-    if not reminder or reminder.status == "cancelled":
+    if (
+        not reminder
+        or reminder.status == "cancelled"
+        or not _expected_matches(reminder, request.GET.get("expected"))
+    ):
         twiml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             "<Response><Say>This reminder is no longer active. Goodbye!</Say><Hangup/></Response>"
         )
         return HttpResponse(twiml, content_type="application/xml")
+
+    # Mark answered calls as completed immediately so the UI moves them to Event Happened
+    # even if the caller hangs up without speaking.
+    is_live_pickup = (
+        request.method == "POST"
+        and (
+            bool(request.POST.get("CallSid"))
+            or request.POST.get("CallStatus") in {"in-progress", "answered", "completed"}
+            or request.GET.get("answered") == "1"
+        )
+    )
+    if is_live_pickup and reminder.status in {"pending", "scheduled"}:
+        reminder.status = "completed"
+        reminder.save(update_fields=["status", "updated_at"])
 
     reply_path = reverse("twilio_voice_reply", args=[reminder.id])
     reply_url = f"{request.build_absolute_uri(reply_path)}?{urlencode({'token': token})}"
@@ -756,6 +791,37 @@ def twilio_voice_reply(request, reminder_id):
 
     reminder = get_object_or_404(Reminder, id=reminder_id)
     speech_result = request.POST.get("SpeechResult", "")
+
+    new_call_dt = extract_call_reschedule_datetime(speech_result)
+    if new_call_dt:
+        reminder.reminder_datetime = new_call_dt
+        if new_call_dt >= reminder.event_datetime:
+            reminder.event_datetime = new_call_dt
+            reminder.advance_notice_minutes = 0
+        else:
+            reminder.advance_notice_minutes = max(
+                0,
+                int(round((reminder.event_datetime - new_call_dt).total_seconds() / 60)),
+            )
+
+        n8n_sent, _ = send_reminder_to_n8n_with_detail(
+            reminder, action="reschedule"
+        )
+        reminder.status = "scheduled" if n8n_sent else "pending"
+        reminder.save(
+            update_fields=[
+                "event_datetime",
+                "advance_notice_minutes",
+                "reminder_datetime",
+                "status",
+                "updated_at",
+            ]
+        )
+        return HttpResponse(
+            build_twiml_rescheduled(reminder, new_call_dt),
+            content_type="application/xml",
+        )
+
     reply_path = reverse("twilio_voice_reply", args=[reminder.id])
     reply_url = f"{request.build_absolute_uri(reply_path)}?{urlencode({'token': token})}"
 
@@ -778,12 +844,27 @@ def reminder_status_api(request, reminder_id):
 
     reminder = Reminder.objects.filter(id=reminder_id).first()
     if not reminder:
-        return JsonResponse({"exists": False, "status": "deleted"}, status=404)
+        return JsonResponse(
+            {"exists": False, "status": "deleted", "should_call": False, "reason": "deleted"},
+            status=404,
+        )
+
+    if reminder.status not in {"pending", "scheduled"}:
+        should_call = False
+        reason = reminder.status
+    elif not _expected_matches(reminder, request.GET.get("expected")):
+        should_call = False
+        reason = "rescheduled"
+    else:
+        should_call = True
+        reason = reminder.status
 
     return JsonResponse({
         "exists": True,
         "id": reminder.id,
         "status": reminder.status,
+        "should_call": should_call,
+        "reason": reason,
         "reminder_datetime": timezone.localtime(
             reminder.reminder_datetime, ZoneInfo("Asia/Kolkata")
         ).isoformat(),

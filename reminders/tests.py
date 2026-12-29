@@ -384,6 +384,77 @@ class ReminderFlowTests(TestCase):
         self.assertIn("No upcoming events", html_after)
         self.assertIn("Event Happened", html_after)
 
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_twilio_pickup_marks_happened_status_api_blocks_deleted_and_voice_snooze_reschedules(self, mock_n8n):
+        # 1. Live Twilio POST pickup marks reminder completed immediately
+        now = timezone.now()
+        scheduled = Reminder.objects.create(
+            user=self.user,
+            title="Client Sync",
+            event_datetime=now + timedelta(minutes=15),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(minutes=10),
+            input_method="voice",
+            status="scheduled",
+        )
+        tok = sign_reminder_id(scheduled.id)
+        expected = scheduled.reminder_datetime.isoformat()
+
+        # Status API says should_call=True for matching expected timestamp
+        res_status_ok = self.client.get(
+            reverse("reminder_status_api", args=[scheduled.id]),
+            {"token": tok, "expected": expected},
+        )
+        self.assertEqual(res_status_ok.status_code, 200)
+        self.assertTrue(res_status_ok.json()["should_call"])
+
+        # Mismatched expected timestamp (stale wait) says should_call=False
+        res_status_stale = self.client.get(
+            reverse("reminder_status_api", args=[scheduled.id]),
+            {"token": tok, "expected": (scheduled.reminder_datetime - timedelta(minutes=30)).isoformat()},
+        )
+        self.assertEqual(res_status_stale.status_code, 200)
+        self.assertFalse(res_status_stale.json()["should_call"])
+        self.assertEqual(res_status_stale.json()["reason"], "rescheduled")
+
+        # Twilio POST pickup immediately moves scheduled -> completed
+        res_pickup = self.client.post(
+            f"{reverse('twilio_voice_twiml', args=[scheduled.id])}?token={tok}&expected={__import__('urllib.parse').parse.quote(expected)}",
+            {"CallSid": "CA12345", "CallStatus": "in-progress"},
+        )
+        self.assertEqual(res_pickup.status_code, 200)
+        self.assertIn("<Gather", res_pickup.content.decode("utf-8"))
+        scheduled.refresh_from_db()
+        self.assertEqual(scheduled.status, "completed")
+
+        # 2. Saying "mujhe adhe ghantey baad call krna" reschedules +30m via n8n
+        before_call = timezone.now()
+        res_snooze = self.client.post(
+            f"{reverse('twilio_voice_reply', args=[scheduled.id])}?token={tok}",
+            {"SpeechResult": "mujhe adhe ghantey baad call krna"},
+        )
+        self.assertEqual(res_snooze.status_code, 200)
+        xml_snooze = res_snooze.content.decode("utf-8")
+        self.assertIn("rescheduled", xml_snooze.lower())
+        self.assertIn("<Hangup/>", xml_snooze)
+        scheduled.refresh_from_db()
+        self.assertEqual(scheduled.status, "scheduled")
+        self.assertGreater(scheduled.reminder_datetime, before_call + timedelta(minutes=28))
+        self.assertGreater(scheduled.event_datetime, before_call + timedelta(minutes=28))
+        mock_n8n.assert_called_once()
+        self.assertEqual(mock_n8n.call_args.kwargs.get("action"), "reschedule")
+
+        # 3. Deleted reminder reports should_call=False (prevents orphan call)
+        deleted_id = scheduled.id
+        scheduled.delete()
+        res_deleted = self.client.get(
+            reverse("reminder_status_api", args=[deleted_id]),
+            {"token": tok},
+        )
+        self.assertEqual(res_deleted.status_code, 404)
+        self.assertFalse(res_deleted.json()["should_call"])
+        self.assertEqual(res_deleted.json()["status"], "deleted")
+
 
 class TwilioAndN8nIntegrationTests(TestCase):
     def setUp(self):
@@ -472,10 +543,13 @@ class TwilioAndN8nIntegrationTests(TestCase):
         workflow_path = Path(__file__).resolve().parent.parent / "n8n" / "remindai_twilio_call_workflow.json"
         self.assertTrue(workflow_path.exists())
         data = json.loads(workflow_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(data["nodes"]), 13)
+        self.assertEqual(len(data["nodes"]), 16)
         node_names = {node["name"] for node in data["nodes"]}
         self.assertIn("Receive Reminder (Webhook)", node_names)
         self.assertIn("Wait Until Reminder Time", node_names)
+        self.assertIn("Has Status URL?", node_names)
+        self.assertIn("Check Reminder Status", node_names)
+        self.assertIn("Should Still Call?", node_names)
         self.assertIn("Place Twilio Voice Call", node_names)
         self.assertIn("Twilio Voice Start (Webhook)", node_names)
         self.assertIn("Respond Start TwiML", node_names)

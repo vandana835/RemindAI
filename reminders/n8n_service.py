@@ -33,12 +33,14 @@ def _build_public_callbacks(reminder):
         return {}
 
     token = sign_reminder_id(reminder.id)
-    query = urlencode({"token": token})
+    expected = reminder.reminder_datetime.isoformat()
+    token_query = urlencode({"token": token})
+    guarded_query = urlencode({"token": token, "expected": expected})
     return {
-        "twiml_url": f"{base_url}{reverse('twilio_voice_twiml', args=[reminder.id])}?{query}",
-        "reply_url": f"{base_url}{reverse('twilio_voice_reply', args=[reminder.id])}?{query}",
-        "status_url": f"{base_url}{reverse('reminder_status_api', args=[reminder.id])}?{query}",
-        "complete_url": f"{base_url}{reverse('reminder_complete_api', args=[reminder.id])}?{query}",
+        "twiml_url": f"{base_url}{reverse('twilio_voice_twiml', args=[reminder.id])}?{guarded_query}",
+        "reply_url": f"{base_url}{reverse('twilio_voice_reply', args=[reminder.id])}?{token_query}",
+        "status_url": f"{base_url}{reverse('reminder_status_api', args=[reminder.id])}?{guarded_query}",
+        "complete_url": f"{base_url}{reverse('reminder_complete_api', args=[reminder.id])}?{token_query}",
     }
 
 

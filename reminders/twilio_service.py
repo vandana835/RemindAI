@@ -16,6 +16,10 @@ REPEAT_SPEECH_PATTERN = re.compile(
 VOICE_NAME = "Polly.Aditi"
 VOICE_LANG = "en-IN"
 SIGNER_SALT = "remindai.twilio.call"
+SPEECH_HINTS = (
+    "thank you, ok, repeat, call me after 30 minutes, half an hour, "
+    "15 minutes, 10 minutes, adhe ghante baad, baad call karna, tomorrow"
+)
 
 
 def sign_reminder_id(reminder_id):
@@ -56,16 +60,42 @@ def build_spoken_message(reminder):
 def build_twiml_greeting(spoken_message, action_url):
     safe_msg = escape(spoken_message)
     safe_action = escape(action_url, {'"': "&quot;"})
+    safe_hints = escape(SPEECH_HINTS, {'"': "&quot;"})
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        f'<Gather input="speech" language="{VOICE_LANG}" speechTimeout="auto" timeout="7" '
-        f'action="{safe_action}" method="POST">'
+        f'<Gather input="speech" language="{VOICE_LANG}" speechTimeout="auto" timeout="8" '
+        f'hints="{safe_hints}" action="{safe_action}" method="POST">'
         f'<Say voice="{VOICE_NAME}" language="{VOICE_LANG}">{safe_msg}</Say>'
         "</Gather>"
         f'<Say voice="{VOICE_NAME}" language="{VOICE_LANG}">'
         "No response received. Have a productive day. Goodbye!"
         "</Say>"
+        "<Hangup/>"
+        "</Response>"
+    )
+
+
+def build_twiml_rescheduled(reminder, new_reminder_datetime):
+    india_tz = ZoneInfo("Asia/Kolkata")
+    rem_local = timezone.localtime(new_reminder_datetime, india_tz)
+    time_display = rem_local.strftime("%I:%M %p").lstrip("0")
+    date_display = rem_local.strftime("%d %B %Y")
+    today_local = timezone.localtime(timezone.now(), india_tz).date()
+
+    when_phrase = (
+        f"at {time_display}"
+        if rem_local.date() == today_local
+        else f"on {date_display} at {time_display}"
+    )
+    title = (reminder.title or "your reminder").strip()
+    msg = escape(
+        f"Got it! I have rescheduled your call for {title} to {when_phrase}. Goodbye!"
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Response>"
+        f'<Say voice="{VOICE_NAME}" language="{VOICE_LANG}">{msg}</Say>'
         "<Hangup/>"
         "</Response>"
     )

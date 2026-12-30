@@ -211,7 +211,7 @@ body {
     display: grid;
     grid-template-columns: minmax(0, 1.32fr) minmax(320px, 0.92fr);
     gap: 24px;
-    align-items: start;
+    align-items: stretch;
 }
 
 .container {
@@ -978,6 +978,8 @@ textarea:focus {
 /* Recent Reminders Panel */
 .reminders-panel {
     width: 100%;
+    display: flex;
+    flex-direction: column;
     background: var(--bg-card);
     backdrop-filter: blur(26px);
     -webkit-backdrop-filter: blur(26px);
@@ -1062,7 +1064,9 @@ textarea:focus {
 }
 
 .reminders-list {
-    max-height: 580px;
+    flex: 1 1 0;
+    height: 0;
+    min-height: 220px;
     overflow-y: auto;
     padding-right: 4px;
     display: flex;
@@ -1546,10 +1550,15 @@ textarea:focus {
     .studio-layout {
         max-width: 740px;
         grid-template-columns: 1fr;
+        align-items: start;
     }
 
     .reminders-list {
+        flex: none;
+        height: auto;
+        min-height: 0;
         max-height: none;
+        overflow-y: visible;
     }
 }
 

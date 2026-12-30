@@ -27,6 +27,11 @@ from .date_time_processor import (
     extract_event_datetime,
 )
 from .forms import EmailOrUsernameLoginForm, OTPVerifyForm, RegistrationForm
+from .language_service import (
+    detect_command_language,
+    get_language_label,
+    normalize_hindi_script,
+)
 from .models import EmailVerificationOTP, Reminder, UserProfile
 from .n8n_service import (
     get_user_phone_number,
@@ -95,14 +100,17 @@ def _normalize_answer(command):
 
 
 def extract_title(command):
+    text = normalize_hindi_script(command)
     patterns = [
         r"\b(?:have|got)\s+(?:(?:an?|my|the)\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|for|\d)\b|[,.]|$)",
         r"\bmy\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:is|on|at|in|after|tomorrow|today|tonight|before|\d)\b|[,.]|$)",
+        r"\b(?:meri|mera|mere)\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:hai|h|on|at|in|after|tomorrow|today|tonight|kal|parso|aaj|subah|shaam|raat|ko|me|par|pe|before|pehle|pahle|\d)\b|[,.]|$)",
         r"\bremind\s+me\s+(?:to|about|for)\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|\d)\b|[,.]|$)",
+        r"\b(?:baje|bje|am|pm)\s+(?:ko\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)\s+hai(?:\s|[,.]|$)",
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, command, re.IGNORECASE)
+        match = re.search(pattern, text, re.IGNORECASE)
         if match:
             cleaned = re.sub(
                 r"^to\s+", "", match.group(1).strip(), flags=re.IGNORECASE
@@ -115,29 +123,40 @@ def extract_title(command):
 
 def _is_direct_relative_reminder(command):
     """Return True when the user asked for a direct relative reminder."""
-    if not RELATIVE_OFFSET_PATTERN.search(command):
+    text = normalize_hindi_script(command)
+    text = re.sub(r"\bmints?\b|\bmins?\b", "minutes", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bkrna\b", "karna", text, flags=re.IGNORECASE)
+
+    if not RELATIVE_OFFSET_PATTERN.search(text):
         return False
 
     if re.search(
-        r"\b(?:have|got)\s+(?:an?|my|the)\b|\bmy\s+\w+\s+is\b",
-        command,
+        r"\b(?:have|got)\s+(?:an?|my|the)\b|\bmy\s+\w+\s+is\b|\b(?:meri|mera|mere)\s+[a-zA-Z]+\s+hai\b",
+        text,
         re.IGNORECASE,
     ):
         return False
 
-    if EVENT_NOUN_PATTERN.search(command):
+    if EVENT_NOUN_PATTERN.search(text):
         return False
 
     return bool(
         re.search(
-            r"\b(?:remind\s+me|call\s+me|alert\s+me|notify\s+me|set\s+(?:a\s+)?reminder|baad)\b",
-            command,
+            r"\b(?:remind\s+me|call\s+me|alert\s+me|notify\s+me|set\s+(?:a\s+)?reminder|call\s+karna|baad)\b",
+            text,
             re.IGNORECASE,
         )
     )
 
 
-def _format_notice_phrase(advance_minutes):
+def _format_notice_phrase(advance_minutes, language="en"):
+    if language == "hi":
+        if advance_minutes == 0:
+            return "event ke samay"
+        if advance_minutes == 60:
+            return "1 ghante pehle"
+        return f"{advance_minutes} minute pehle"
+
     if advance_minutes == 0:
         return "at the event time"
     if advance_minutes == 60:
@@ -255,6 +274,8 @@ def _format_recent_reminder(reminder, india_tz, now):
         "section": "happened" if is_happened else "upcoming",
         "input_method": reminder.input_method,
         "input_method_label": reminder.get_input_method_display(),
+        "language": getattr(reminder, "language", "en"),
+        "language_label": get_language_label(getattr(reminder, "language", "en")),
         "advance_notice_minutes": reminder.advance_notice_minutes,
         "notice_label": notice_label,
         "reminder_time": rem_dt.strftime("%d %b %Y, %I:%M %p"),
@@ -520,6 +541,62 @@ def logout_view(request):
     return redirect("login")
 
 
+def _finalize_and_schedule_reminder(
+    user,
+    title,
+    event_datetime,
+    advance_minutes,
+    input_method,
+    language,
+):
+    """Save a validated reminder, trigger n8n call scheduling, and return localized feedback."""
+    reminder, message = save_reminder(
+        user=user,
+        title=title,
+        event_datetime=event_datetime,
+        advance_notice_minutes=advance_minutes,
+        input_method=input_method,
+        language=language,
+    )
+    if not reminder:
+        return None, message
+
+    india_tz = ZoneInfo("Asia/Kolkata")
+    rem_str = timezone.localtime(reminder.reminder_datetime, india_tz).strftime("%d %b %Y, %I:%M %p")
+    evt_str = timezone.localtime(reminder.event_datetime, india_tz).strftime("%d %b %Y, %I:%M %p")
+    phone_number = get_user_phone_number(user)
+
+    if not phone_number:
+        if language == "hi":
+            return (
+                reminder,
+                f"Reminder save ho gaya hai ({evt_str}), lekin call ke liye Recent Reminders panel me apna phone number add karein.",
+            )
+        return (
+            reminder,
+            f"{message} Add your phone number in the Recent Reminders panel to receive Twilio calls.",
+        )
+
+    n8n_sent, n8n_detail = send_reminder_to_n8n_with_detail(reminder, action="create")
+    if n8n_sent:
+        reminder.status = "scheduled"
+        reminder.save(update_fields=["status", "updated_at"])
+        if language == "hi":
+            notice_hi = _format_notice_phrase(advance_minutes, language="hi")
+            return (
+                reminder,
+                f"Aapka reminder schedule ho gaya hai! '{reminder.title}' ({evt_str}) ke liye {notice_hi} ({rem_str}) par Hindi me call aayegi. {n8n_detail}",
+            )
+        return reminder, f"{message} {n8n_detail}"
+
+    if language == "hi":
+        return (
+            reminder,
+            f"Reminder save ho gaya hai, lekin call schedule nahi ho payi: {n8n_detail}",
+        )
+    return reminder, f"{message} However, {n8n_detail}"
+
+
 @never_cache
 @authenticated_user_required
 def reminder_home(request):
@@ -537,6 +614,7 @@ def reminder_home(request):
             if raw_input_method in {"voice", "text"}
             else "text"
         )
+        preferred_voice_lang = request.POST.get("voice_lang", "").strip()
 
         pending_event = request.session.get("pending_event")
         pending_reminder = request.session.get("pending_reminder")
@@ -549,42 +627,23 @@ def reminder_home(request):
                 effective_method = pending_reminder.get(
                     "input_method", input_method
                 )
-
                 if input_method == "voice":
                     effective_method = "voice"
 
-                # Save reminder in the database
-                reminder, message = save_reminder(
+                reminder_lang = pending_reminder.get("language") or detect_command_language(
+                    command, preferred_voice_lang
+                )
+
+                _, response = _finalize_and_schedule_reminder(
                     user=request.user,
                     title=pending_reminder.get("title", "Reminder"),
                     event_datetime=datetime.fromisoformat(
                         pending_reminder["event_datetime"]
                     ),
-                    advance_notice_minutes=pending_reminder["advance_minutes"],
+                    advance_minutes=pending_reminder["advance_minutes"],
                     input_method=effective_method,
+                    language=reminder_lang,
                 )
-
-                # Send saved reminder details to n8n
-                if reminder:
-                    phone_number = get_user_phone_number(request.user)
-                    if not phone_number:
-                        message += (
-                            " Add your phone number in the Recent Reminders "
-                            "panel to receive Twilio calls."
-                        )
-                    else:
-                        n8n_sent, n8n_detail = send_reminder_to_n8n_with_detail(
-                            reminder, action="create"
-                        )
-
-                        if n8n_sent:
-                            reminder.status = "scheduled"
-                            reminder.save(update_fields=["status", "updated_at"])
-                            message += f" {n8n_detail}"
-                        else:
-                            message += f" However, {n8n_detail}"
-
-                response = message
                 del request.session["pending_reminder"]
 
             elif answer in CANCEL_ANSWERS:
@@ -630,13 +689,20 @@ def reminder_home(request):
                         prev_method = pending_event.get(
                             "input_method", "text"
                         )
+                        prev_lang = pending_event.get("language", "en")
                     else:
                         event_datetime = datetime.fromisoformat(
                             pending_event
                         )
                         title = "Reminder"
                         prev_method = "text"
+                        prev_lang = "en"
 
+                    reminder_lang = (
+                        "hi"
+                        if "hi" in {prev_lang, detect_command_language(command, preferred_voice_lang)}
+                        else "en"
+                    )
                     reminder_datetime = event_datetime - timedelta(
                         minutes=advance_minutes
                     )
@@ -656,22 +722,32 @@ def reminder_home(request):
                             if "voice" in {prev_method, input_method}
                             else "text"
                         )
-
-                        request.session["pending_reminder"] = {
-                            "title": title,
-                            "event_datetime": event_datetime.isoformat(),
-                            "advance_minutes": advance_minutes,
-                            "input_method": effective_method,
-                        }
-
                         del request.session["pending_event"]
 
-                        response = (
-                            f"{title}: Your reminder call will be at "
-                            f"{reminder_datetime.strftime('%d %B %Y, %I:%M %p')} "
-                            f"({_format_notice_phrase(advance_minutes)}). "
-                            "Would you like to confirm this reminder? Reply Yes or No."
-                        )
+                        if effective_method == "voice":
+                            _, response = _finalize_and_schedule_reminder(
+                                user=request.user,
+                                title=title,
+                                event_datetime=event_datetime,
+                                advance_minutes=advance_minutes,
+                                input_method="voice",
+                                language=reminder_lang,
+                            )
+                        else:
+                            request.session["pending_reminder"] = {
+                                "title": title,
+                                "event_datetime": event_datetime.isoformat(),
+                                "advance_minutes": advance_minutes,
+                                "input_method": effective_method,
+                                "language": reminder_lang,
+                            }
+
+                            response = (
+                                f"{title}: Your reminder call will be at "
+                                f"{reminder_datetime.strftime('%d %B %Y, %I:%M %p')} "
+                                f"({_format_notice_phrase(advance_minutes)}). "
+                                "Would you like to confirm this reminder? Reply Yes or No."
+                            )
 
         # Step 3: Handle a new command
         else:
@@ -679,6 +755,7 @@ def reminder_home(request):
                 response = "Please enter your reminder command."
 
             else:
+                reminder_lang = detect_command_language(command, preferred_voice_lang)
                 event_datetime = extract_event_datetime(command)
 
                 advance_minutes = extract_advance_notice(
@@ -688,12 +765,17 @@ def reminder_home(request):
                 title = extract_title(command)
 
                 if not event_datetime:
-                    response = "Please provide the event date and time."
+                    response = (
+                        "Kripya event ki date aur time bhi batayein (jaise 'kal 4 baje' ya '5 minutes baad')."
+                        if reminder_lang == "hi"
+                        else "Please provide the event date and time."
+                    )
 
                 elif event_datetime <= timezone.now():
                     response = (
-                        "That event date and time is in the past. "
-                        "Please provide a future date and time."
+                        "Yeh event time beet chuka hai. Kripya aage ka time batayein."
+                        if reminder_lang == "hi"
+                        else "That event date and time is in the past. Please provide a future date and time."
                     )
 
                 else:
@@ -708,12 +790,14 @@ def reminder_home(request):
                             "title": title,
                             "event_datetime": event_datetime.isoformat(),
                             "input_method": input_method,
+                            "language": reminder_lang,
                         }
 
+                        evt_str = event_datetime.strftime("%d %B %Y, %I:%M %p")
                         response = (
-                            f"Your {title.lower()} is on "
-                            f"{event_datetime.strftime('%d %B %Y, %I:%M %p')}. "
-                            "When should I call you before this event?"
+                            f"Aapki {title.lower()} {evt_str} par hai. Event se kitni der pehle call karoon?"
+                            if reminder_lang == "hi"
+                            else f"Your {title.lower()} is on {evt_str}. When should I call you before this event?"
                         )
 
                     else:
@@ -726,6 +810,7 @@ def reminder_home(request):
                                 "title": title,
                                 "event_datetime": event_datetime.isoformat(),
                                 "input_method": input_method,
+                                "language": reminder_lang,
                             }
 
                             response = (
@@ -735,12 +820,23 @@ def reminder_home(request):
                                 "When should I call you before this event?"
                             )
 
+                        elif input_method == "voice":
+                            _, response = _finalize_and_schedule_reminder(
+                                user=request.user,
+                                title=title,
+                                event_datetime=event_datetime,
+                                advance_minutes=advance_minutes,
+                                input_method="voice",
+                                language=reminder_lang,
+                            )
+
                         else:
                             request.session["pending_reminder"] = {
                                 "title": title,
                                 "event_datetime": event_datetime.isoformat(),
                                 "advance_minutes": advance_minutes,
                                 "input_method": input_method,
+                                "language": reminder_lang,
                             }
 
                             response = (
@@ -1027,7 +1123,11 @@ def twilio_voice_twiml(request, reminder_id):
 
     reply_path = reverse("twilio_voice_reply", args=[reminder.id])
     reply_url = f"{request.build_absolute_uri(reply_path)}?{urlencode({'token': token})}"
-    twiml = build_twiml_greeting(build_spoken_message(reminder), reply_url)
+    twiml = build_twiml_greeting(
+        build_spoken_message(reminder),
+        reply_url,
+        language=getattr(reminder, "language", "en"),
+    )
     return HttpResponse(twiml, content_type="application/xml")
 
 
@@ -1074,7 +1174,11 @@ def twilio_voice_reply(request, reminder_id):
             ]
         )
         return HttpResponse(
-            build_twiml_rescheduled(reminder, new_call_dt),
+            build_twiml_rescheduled(
+                reminder,
+                new_call_dt,
+                language=getattr(reminder, "language", "en"),
+            ),
             content_type="application/xml",
         )
 
@@ -1085,6 +1189,7 @@ def twilio_voice_reply(request, reminder_id):
         speech_result,
         build_spoken_message(reminder),
         reply_url,
+        language=getattr(reminder, "language", "en"),
     )
     if completed and reminder.status != "completed":
         reminder.status = "completed"

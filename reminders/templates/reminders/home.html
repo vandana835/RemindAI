@@ -61,15 +61,15 @@
                 <ol class="workflow-steps" aria-label="How RemindAI works">
                     <li class="step-item">
                         <span class="step-num">1</span>
-                        <span class="step-label">Describe event &amp; time</span>
+                        <span class="step-label">Speak in Hindi or English</span>
                     </li>
                     <li class="step-item">
                         <span class="step-num">2</span>
-                        <span class="step-label">Pick call notice</span>
+                        <span class="step-label">AI auto-schedules call</span>
                     </li>
                     <li class="step-item">
                         <span class="step-num">3</span>
-                        <span class="step-label">Confirm reminder</span>
+                        <span class="step-label">Call arrives in same language</span>
                     </li>
                 </ol>
             </header>
@@ -81,6 +81,13 @@
                     <div class="composer-header">
                         <label for="command" class="composer-label">What should I remind you about?</label>
                         <div class="composer-controls">
+                            <label class="voice-lang-wrap" for="voice-lang-select" title="Speech recognition language">
+                                <span class="voice-lang-label">Mic:</span>
+                                <select id="voice-lang-select" class="voice-lang-select" aria-label="Speech recognition language">
+                                    <option value="en-IN">EN / Hinglish</option>
+                                    <option value="hi-IN">Hindi</option>
+                                </select>
+                            </label>
                             <label class="toggle-switch" for="auto-proceed-toggle" title="Automatically submit after voice captures your speech">
                                 <input type="checkbox" id="auto-proceed-toggle">
                                 <span class="toggle-track" aria-hidden="true">
@@ -96,7 +103,7 @@
                         <textarea
                             id="command"
                             name="command"
-                            placeholder="e.g. Remind me in 5 minutes, or I have a dentist appointment tomorrow at 4 PM..."
+                            placeholder="e.g. Meri meeting hai 4 baje so tum 2 min pehle call karna, or I have a meeting at 4 PM call me 30 min before..."
                             required
                         ></textarea>
                     </div>
@@ -170,10 +177,10 @@
             <footer class="examples-footer" aria-label="Example voice commands">
                 <span class="examples-title">Try saying or clicking</span>
                 <div class="example-chips">
-                    <button type="button" class="example-chip" data-example="Remind me in 5 minutes">&ldquo;Remind me in 5 minutes&rdquo;</button>
-                    <button type="button" class="example-chip" data-example="I have a team meeting tomorrow at 10 AM">&ldquo;I have a team meeting tomorrow at 10 AM&rdquo;</button>
-                    <button type="button" class="example-chip" data-example="30 minutes before">&ldquo;30 minutes before&rdquo;</button>
-                    <button type="button" class="example-chip" data-example="Yes, confirm">&ldquo;Yes, confirm&rdquo;</button>
+                    <button type="button" class="example-chip" data-example="Meri meeting hai 5 baje so tum 2 min pehle call karna">&ldquo;Meri meeting hai 5 baje so tum 2 min pehle call karna&rdquo;</button>
+                    <button type="button" class="example-chip" data-example="Kal subah 10 baje interview hai aadha ghanta pehle call krna">&ldquo;Kal subah 10 baje interview hai aadha ghanta pehle&rdquo;</button>
+                    <button type="button" class="example-chip" data-example="I have a team meeting tomorrow at 10 AM call me 30 min before">&ldquo;Team meeting at 10 AM, 30 min before&rdquo;</button>
+                    <button type="button" class="example-chip" data-example="5 min baad call karna">&ldquo;5 min baad call karna&rdquo;</button>
                 </div>
             </footer>
 

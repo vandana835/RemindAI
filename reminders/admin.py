@@ -14,10 +14,11 @@ class ReminderAdmin(admin.ModelAdmin):
         'advance_notice_minutes',
         'reminder_datetime',
         'input_method',
+        'language',
         'status',
     )
 
-    list_filter = ('status', 'input_method', 'created_at')
+    list_filter = ('status', 'input_method', 'language', 'created_at')
 
     search_fields = ('title', 'description', 'user__username')
 

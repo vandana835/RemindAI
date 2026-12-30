@@ -61,6 +61,7 @@ def send_reminder_to_n8n_with_detail(reminder, action="create"):
     evt_local = timezone.localtime(reminder.event_datetime, india_tz)
     rem_local = timezone.localtime(reminder.reminder_datetime, india_tz)
 
+    language = getattr(reminder, "language", "en")
     payload = {
         "action": action,
         "reminder_id": reminder.id,
@@ -70,6 +71,8 @@ def send_reminder_to_n8n_with_detail(reminder, action="create"):
         "event_time_display": evt_local.strftime("%I:%M %p").lstrip("0"),
         "event_date_display": evt_local.strftime("%d %B %Y"),
         "spoken_message": build_spoken_message(reminder),
+        "language": language,
+        "twiml_language": "hi-IN" if language == "hi" else "en-IN",
         "advance_notice_minutes": reminder.advance_notice_minutes,
         "phone_number": phone_number,
         "status": reminder.status,

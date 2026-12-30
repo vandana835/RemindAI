@@ -9,6 +9,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const inputMethod = document.getElementById("input_method");
     const voiceStatus = document.getElementById("voice-status");
     const autoProceedToggle = document.getElementById("auto-proceed-toggle");
+    const voiceLangSelect = document.getElementById("voice-lang-select");
     const modeIndicator = document.getElementById("mode-indicator");
     const statusBadge = document.getElementById("assistant-status-badge");
     const statusText = document.getElementById("assistant-status-text");
@@ -28,6 +29,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     const AUTO_PROCEED_STORAGE_KEY = "remindai_auto_proceed";
+    const VOICE_LANG_STORAGE_KEY = "remindai_voice_lang";
 
     // micMode: "idle" | "single" | "live"
     let micMode = "idle";
@@ -40,8 +42,20 @@ document.addEventListener("DOMContentLoaded", function () {
     let restartTimer = null;
     let consecutiveErrors = 0;
 
+    function getSelectedVoiceLang() {
+        return voiceLangSelect && voiceLangSelect.value === "hi-IN" ? "hi-IN" : "en-IN";
+    }
+
+    if (voiceLangSelect) {
+        const savedLang = localStorage.getItem(VOICE_LANG_STORAGE_KEY);
+        if (savedLang === "hi-IN" || savedLang === "en-IN") {
+            voiceLangSelect.value = savedLang;
+        }
+    }
+
     if (autoProceedToggle) {
-        autoProceedToggle.checked = localStorage.getItem(AUTO_PROCEED_STORAGE_KEY) === "true";
+        const storedAutoProceed = localStorage.getItem(AUTO_PROCEED_STORAGE_KEY);
+        autoProceedToggle.checked = storedAutoProceed !== "false";
         autoProceedToggle.addEventListener("change", function () {
             localStorage.setItem(AUTO_PROCEED_STORAGE_KEY, String(autoProceedToggle.checked));
             if (micMode === "live" && voiceStatus) {
@@ -229,8 +243,14 @@ document.addEventListener("DOMContentLoaded", function () {
         methodTag.className = "reminder-tag tag-" + (item.input_method || "text");
         methodTag.textContent = item.input_method_label || item.input_method || "Text";
 
+        const langTag = document.createElement("span");
+        const langCode = item.language === "hi" ? "hi" : "en";
+        langTag.className = "reminder-tag tag-lang-" + langCode;
+        langTag.textContent = item.language_label || (langCode === "hi" ? "Hindi Call" : "English Call");
+
         tags.appendChild(noticeTag);
         tags.appendChild(methodTag);
+        tags.appendChild(langTag);
 
         const actions = document.createElement("div");
         actions.className = "reminder-card-actions";
@@ -773,6 +793,7 @@ document.addEventListener("DOMContentLoaded", function () {
         const formData = new FormData();
         formData.append("command", trimmed);
         formData.append("input_method", method || inputMethod.value || "text");
+        formData.append("voice_lang", getSelectedVoiceLang());
         if (csrfInput) {
             formData.append("csrfmiddlewaretoken", csrfInput.value);
         }
@@ -931,9 +952,21 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     const recognition = new SpeechRecognition();
-    recognition.lang = "en-IN";
+    recognition.lang = getSelectedVoiceLang();
     recognition.continuous = false;
     recognition.interimResults = true;
+
+    if (voiceLangSelect) {
+        voiceLangSelect.addEventListener("change", function () {
+            const lang = getSelectedVoiceLang();
+            localStorage.setItem(VOICE_LANG_STORAGE_KEY, lang);
+            recognition.lang = lang;
+            if (micMode !== "idle") {
+                const activeMode = micMode;
+                startMode(activeMode);
+            }
+        });
+    }
 
     function startRecognitionSafely() {
         if (micMode === "idle" || isRecognizing) {

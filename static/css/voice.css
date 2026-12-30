@@ -506,6 +506,39 @@ h1 {
     color: #1c4a66;
 }
 
+.voice-lang-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.voice-lang-label {
+    color: var(--text-muted);
+}
+
+.voice-lang-select {
+    appearance: none;
+    background: transparent;
+    border: none;
+    font-family: inherit;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #1c4a66;
+    cursor: pointer;
+    padding-right: 4px;
+}
+
+.voice-lang-select:focus {
+    outline: none;
+}
+
 .input-mode-hint {
     font-size: 0.74rem;
     font-weight: 600;
@@ -1532,6 +1565,18 @@ textarea:focus {
     background: rgba(57, 109, 143, 0.12);
     border-color: rgba(57, 109, 143, 0.26);
     color: #1c4a66;
+}
+
+.reminder-tag.tag-lang-hi {
+    background: rgba(5, 150, 105, 0.12);
+    border-color: rgba(5, 150, 105, 0.28);
+    color: #065f46;
+}
+
+.reminder-tag.tag-lang-en {
+    background: rgba(47, 108, 142, 0.1);
+    border-color: rgba(47, 108, 142, 0.22);
+    color: #245370;
 }
 
 .reminders-empty {

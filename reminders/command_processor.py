@@ -1,5 +1,7 @@
 import re
 
+from .language_service import normalize_hindi_script
+
 
 NUMBER_WORDS = {
     "one": 1,
@@ -16,9 +18,24 @@ NUMBER_WORDS = {
     "half": 0.5,
     "half an": 0.5,
     "half a": 0.5,
+    "ek": 1,
+    "do": 2,
+    "teen": 3,
+    "char": 4,
+    "chaar": 4,
+    "paanch": 5,
+    "panch": 5,
+    "das": 10,
+    "pandrah": 15,
+    "bees": 20,
+    "pachis": 25,
+    "pachees": 25,
+    "tees": 30,
+    "chalis": 40,
+    "paitalis": 45,
 }
 
-ADVANCE_SUFFIX = r"(?:before|prior|earlier|early|in\s+advance|pehle)"
+ADVANCE_SUFFIX = r"(?:before|prior|earlier|early|in\s+advance|(?:se\s+)?(?:pehle|pahle|phle|pehe|phele))"
 
 
 def _to_minutes(value, unit):
@@ -27,23 +44,32 @@ def _to_minutes(value, unit):
     return int(round(value))
 
 
+def _prepare_advance_text(command):
+    text = normalize_hindi_script(command).lower().strip()
+    text = re.sub(
+        r"(?:\ba?adh(?:e|ey|a)\s+ghant(?:e|ey|a)\b|\bhalf[\s-]+(?:an?\s+)?hour\b)",
+        "30 minutes",
+        text,
+    )
+    text = re.sub(r"\bmint?s?\b|\bmin\b", "minutes", text)
+    text = re.sub(r"\bhrs?\b|\bhr\b|\bghant(?:e|ey|a|o)\b", "hours", text)
+    return text
+
+
 def extract_advance_notice(command, require_before_keyword=False):
     """
     Extract how many minutes before an event the user wants a reminder call.
 
     When require_before_keyword=True (initial full-command parsing), only match
-    phrases explicitly describing advance notice (e.g. '30 minutes before') so
-    relative event times like 'in 5 minutes' or '5 minutes later' are not
-    misinterpreted as advance notice.
+    phrases explicitly describing advance notice (e.g. '30 minutes before',
+    '2 min pehle', 'adha ghanta pehle') so relative event times like 'in 5 minutes'
+    or '5 mint baad' are not misinterpreted as advance notice.
     """
-    text = command.lower().strip()
-    text = re.sub(r"\bmints?\b", "minutes", text)
-    text = re.sub(r"\bmins?\b", "minutes", text)
-    text = re.sub(r"\bhrs?\b", "hours", text)
+    text = _prepare_advance_text(command)
 
-    # Zero-advance phrases ("at event time", "exact time", "0 minutes before")
+    # Zero-advance phrases ("at event time", "exact time", "time par", "0 minutes before")
     if re.search(
-        r"\b(?:at\s+(?:the\s+)?event\s+time|at\s+that\s+time|exact\s+time|on\s+time|same\s+time|no\s+advance(?:\s+notice)?|zero\s+minutes?)\b",
+        r"\b(?:at\s+(?:the\s+)?event\s+time|at\s+that\s+time|exact\s+time|on\s+time|same\s+time|event\s+time\s+(?:par|pe)|time\s+(?:par|pe)|no\s+advance(?:\s+notice)?|zero\s+minutes?)\b",
         text,
     ):
         return 0

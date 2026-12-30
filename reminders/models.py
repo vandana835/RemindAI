@@ -17,6 +17,11 @@ class Reminder(models.Model):
         ('voice', 'Voice'),
     ]
 
+    LANGUAGE_CHOICES = [
+        ('en', 'English'),
+        ('hi', 'Hindi'),
+    ]
+
     user = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
@@ -36,6 +41,12 @@ class Reminder(models.Model):
     input_method = models.CharField(
         max_length=10,
         choices=INPUT_METHOD_CHOICES
+    )
+
+    language = models.CharField(
+        max_length=10,
+        choices=LANGUAGE_CHOICES,
+        default='en',
     )
 
     status = models.CharField(

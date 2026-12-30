@@ -1,5 +1,5 @@
-from django.utils import timezone
 from datetime import timedelta
+from django.utils import timezone
 
 from .models import Reminder
 
@@ -9,9 +9,9 @@ def save_reminder(
     title,
     event_datetime,
     advance_notice_minutes,
-    input_method
+    input_method,
+    language='en',
 ):
-
     reminder_datetime = event_datetime - timedelta(
         minutes=advance_notice_minutes
     )
@@ -19,6 +19,7 @@ def save_reminder(
     if reminder_datetime <= timezone.now():
         return None, "Reminder time must be in the future."
 
+    normalized_lang = 'hi' if language == 'hi' else 'en'
     reminder = Reminder.objects.create(
         user=user,
         title=title,
@@ -26,7 +27,8 @@ def save_reminder(
         advance_notice_minutes=advance_notice_minutes,
         reminder_datetime=reminder_datetime,
         input_method=input_method,
-        status='pending'
+        language=normalized_lang,
+        status='pending',
     )
 
     return reminder, "Reminder saved successfully."

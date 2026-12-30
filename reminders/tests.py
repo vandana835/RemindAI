@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from .command_processor import extract_advance_notice
 from .date_time_processor import extract_event_datetime
+from .language_service import detect_command_language
 from .models import EmailVerificationOTP, Reminder, UserProfile
 from .n8n_service import send_reminder_to_n8n, send_reminder_to_n8n_with_detail
 from .twilio_service import sign_reminder_id
@@ -74,7 +75,7 @@ class ReminderFlowTests(TestCase):
     def test_five_minute_relative_reminder_saves_via_ajax_and_quick_options(self, mock_n8n):
         res1 = self.client.post(
             self.url,
-            {"command": "Remind me in 5 minutes", "input_method": "voice"},
+            {"command": "Remind me in 5 minutes", "input_method": "text"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res1.status_code, 200)
@@ -96,7 +97,8 @@ class ReminderFlowTests(TestCase):
 
         reminder = Reminder.objects.get(user=self.user)
         self.assertEqual(reminder.advance_notice_minutes, 0)
-        self.assertEqual(reminder.input_method, "voice")
+        self.assertEqual(reminder.input_method, "text")
+        self.assertEqual(reminder.language, "en")
         self.assertEqual(reminder.status, "scheduled")
         self.assertGreater(reminder.reminder_datetime, timezone.now())
         mock_n8n.assert_called_once()
@@ -198,14 +200,9 @@ class ReminderFlowTests(TestCase):
         self.assertIn("Morning Standup", html)
         self.assertLess(html.index("Doctor Visit"), html.index("Morning Standup"))
 
-        self.client.post(
-            self.url,
-            {"command": "Remind me to call mom in 5 minutes", "input_method": "voice"},
-            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-        )
         res_confirm = self.client.post(
             self.url,
-            {"command": "Yes", "input_method": "voice"},
+            {"command": "Remind me to call mom in 5 minutes", "input_method": "voice"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         recent = res_confirm.json()["recent_reminders"]
@@ -897,3 +894,148 @@ class EmailOTPRegistrationTests(TestCase):
                 self.assertFalse(
                     EmailVerificationOTP.objects.filter(email="badauth@example.com", is_used=False).exists()
                 )
+
+
+class BilingualVoiceAutoScheduleTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="voiceuser", password="secret")
+        UserProfile.objects.create(user=self.user, phone_number="+919876543210")
+        self.client.force_login(self.user)
+        self.url = reverse("reminder_home")
+
+    def test_hindi_hinglish_english_parsers_and_language_detection(self):
+        self.assertEqual(
+            detect_command_language("Meri meeting hai 4 bje so tum 2 min pehle call krna"),
+            "hi",
+        )
+        self.assertEqual(
+            detect_command_language("मेरी मीटिंग है 4 बजे तो तुम 2 मिनट पहले कॉल करना"),
+            "hi",
+        )
+        self.assertEqual(
+            detect_command_language("I have a meeting tomorrow at 4 PM, call me 15 minutes before"),
+            "en",
+        )
+        self.assertEqual(
+            extract_advance_notice("Meri meeting hai 4 bje so tum 2 min pehle call krna", require_before_keyword=True),
+            2,
+        )
+        self.assertEqual(
+            extract_advance_notice("Kal subah 10 baje meeting hai aadha ghanta pehle call krna", require_before_keyword=True),
+            30,
+        )
+        self.assertEqual(
+            extract_advance_notice("मेरी मीटिंग है 4 बजे तो तुम आधे घंटे पहले कॉल करना", require_before_keyword=True),
+            30,
+        )
+        self.assertEqual(
+            extract_title("Meri client meeting hai 4 bje so tum 2 min pehle call krna"),
+            "Client Meeting",
+        )
+        self.assertEqual(
+            extract_title("मेरी मीटिंग है 4 बजे तो तुम 2 मिनट पहले कॉल करना"),
+            "Meeting",
+        )
+
+        # Verify '4 bje' at 12:45 PM IST resolves to same-day 4:00 PM IST cleanly
+        india_tz = ZoneInfo("Asia/Kolkata")
+        fake_now = timezone.now().astimezone(india_tz).replace(hour=12, minute=45, second=0, microsecond=0)
+        with patch("reminders.date_time_processor.timezone.now", return_value=fake_now):
+            dt = extract_event_datetime("Meri meeting hai 4 bje so tum 2 min pehle call krna")
+            self.assertIsNotNone(dt)
+            dt_ist = dt.astimezone(india_tz)
+            self.assertEqual(dt_ist.date(), fake_now.date())
+            self.assertEqual((dt_ist.hour, dt_ist.minute), (16, 0))
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_one_shot_hindi_and_english_voice_commands_auto_schedule_and_set_call_language(self, mock_n8n):
+        # 1. Hinglish voice command auto-schedules immediately without confirmation prompt
+        res_hi = self.client.post(
+            self.url,
+            {
+                "command": "Kal subah 10 baje meri meeting hai aadha ghanta pehle call karna",
+                "input_method": "voice",
+                "voice_lang": "en-IN",
+            },
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_hi.status_code, 200)
+        data_hi = res_hi.json()
+        self.assertEqual(data_hi["stage"], "idle")
+        self.assertEqual(data_hi["quick_options"], [])
+        self.assertIn("Hindi me call aayegi", data_hi["response"])
+
+        rem_hi = Reminder.objects.filter(user=self.user, language="hi").first()
+        self.assertIsNotNone(rem_hi)
+        self.assertEqual(rem_hi.title, "Meeting")
+        self.assertEqual(rem_hi.advance_notice_minutes, 30)
+        self.assertEqual(rem_hi.status, "scheduled")
+        self.assertEqual(data_hi["recent_reminders"][0]["language"], "hi")
+        self.assertEqual(data_hi["recent_reminders"][0]["language_label"], "Hindi Call")
+
+        # 2. Devanagari Hindi voice command auto-schedules cleanly
+        res_dev = self.client.post(
+            self.url,
+            {
+                "command": "कल सुबह 11 बजे मेरी मीटिंग है तो तुम 2 मिनट पहले कॉल करना",
+                "input_method": "voice",
+                "voice_lang": "hi-IN",
+            },
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_dev.status_code, 200)
+        self.assertEqual(res_dev.json()["stage"], "idle")
+        rem_dev = Reminder.objects.filter(user=self.user, advance_notice_minutes=2).first()
+        self.assertIsNotNone(rem_dev)
+        self.assertEqual(rem_dev.language, "hi")
+        self.assertEqual(rem_dev.status, "scheduled")
+
+        # 3. English voice command auto-schedules with English call language
+        res_en = self.client.post(
+            self.url,
+            {
+                "command": "I have an interview tomorrow at 3 PM call me 15 minutes before",
+                "input_method": "voice",
+                "voice_lang": "en-IN",
+            },
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_en.status_code, 200)
+        data_en = res_en.json()
+        self.assertEqual(data_en["stage"], "idle")
+        rem_en = Reminder.objects.filter(user=self.user, language="en").first()
+        self.assertIsNotNone(rem_en)
+        self.assertEqual(rem_en.advance_notice_minutes, 15)
+        self.assertEqual(rem_en.title, "Interview")
+
+        # Verify Twilio greeting/repeat/reschedule/goodbye speak Hindi for 'hi' and English for 'en'
+        tok_hi = sign_reminder_id(rem_hi.id)
+        xml_hi_greet = self.client.get(
+            reverse("twilio_voice_twiml", args=[rem_hi.id]),
+            {"token": tok_hi},
+        ).content.decode("utf-8")
+        self.assertIn('language="hi-IN"', xml_hi_greet)
+        self.assertIn("नमस्ते!", xml_hi_greet)
+
+        xml_hi_repeat = self.client.post(
+            f"{reverse('twilio_voice_reply', args=[rem_hi.id])}?token={tok_hi}",
+            {"SpeechResult": "dobara bolo"},
+        ).content.decode("utf-8")
+        self.assertIn('language="hi-IN"', xml_hi_repeat)
+        self.assertIn("दोबारा", xml_hi_repeat)
+
+        xml_hi_bye = self.client.post(
+            f"{reverse('twilio_voice_reply', args=[rem_hi.id])}?token={tok_hi}",
+            {"SpeechResult": "dhanyawad"},
+        ).content.decode("utf-8")
+        self.assertIn('language="hi-IN"', xml_hi_bye)
+        self.assertIn("धन्यवाद!", xml_hi_bye)
+        self.assertIn("<Hangup/>", xml_hi_bye)
+
+        tok_en = sign_reminder_id(rem_en.id)
+        xml_en_greet = self.client.get(
+            reverse("twilio_voice_twiml", args=[rem_en.id]),
+            {"token": tok_en},
+        ).content.decode("utf-8")
+        self.assertIn('language="en-IN"', xml_en_greet)
+        self.assertIn("Hello! This is your RemindAI assistant.", xml_en_greet)

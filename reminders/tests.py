@@ -557,3 +557,135 @@ class TwilioAndN8nIntegrationTests(TestCase):
         self.assertIn("Twilio Speech Reply (Webhook)", node_names)
         self.assertIn("Route Speech Reply", node_names)
         self.assertIn("Respond Goodbye TwiML", node_names)
+
+
+class AuthenticationAndAccessTests(TestCase):
+    def setUp(self):
+        self.active_user = User.objects.create_user(
+            username="alice", password="strong-password-123"
+        )
+        UserProfile.objects.create(
+            user=self.active_user, phone_number="+919876500001"
+        )
+        self.inactive_user = User.objects.create_user(
+            username="disabled", password="strong-password-123", is_active=False
+        )
+        UserProfile.objects.create(
+            user=self.inactive_user, phone_number="+919876500002"
+        )
+
+        now = timezone.now()
+        self.active_reminder = Reminder.objects.create(
+            user=self.active_user,
+            title="Active Call",
+            event_datetime=now + timedelta(hours=2),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(hours=1, minutes=55),
+            input_method="text",
+            status="scheduled",
+        )
+        self.inactive_reminder = Reminder.objects.create(
+            user=self.inactive_user,
+            title="Inactive Call",
+            event_datetime=now + timedelta(hours=2),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(hours=1, minutes=55),
+            input_method="text",
+            status="scheduled",
+        )
+
+    def test_unauthenticated_users_cannot_access_app_or_apis(self):
+        self.assertRedirects(
+            self.client.get(reverse("reminder_home")),
+            f"{reverse('login')}?next=/",
+            fetch_redirect_response=False,
+        )
+
+        res_post_home = self.client.post(
+            reverse("reminder_home"),
+            {"command": "Remind me in 5 minutes"},
+        )
+        self.assertEqual(res_post_home.status_code, 302)
+        self.assertIn(reverse("login"), res_post_home.url)
+        self.assertEqual(Reminder.objects.count(), 2)
+
+        for method, url in [
+            ("post", reverse("reminder_home")),
+            ("post", reverse("edit_reminder", args=[self.active_reminder.id])),
+            ("post", reverse("delete_reminder", args=[self.active_reminder.id])),
+            ("post", reverse("update_phone_number")),
+            ("get", reverse("recent_reminders_json")),
+        ]:
+            res = getattr(self.client, method)(
+                url,
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(res.status_code, 401, f"Expected 401 for {url}")
+            self.assertFalse(res.json()["ok"])
+
+        for url, meth in [
+            (reverse("twilio_voice_twiml", args=[self.active_reminder.id]), "post"),
+            (reverse("twilio_voice_reply", args=[self.active_reminder.id]), "post"),
+            (reverse("reminder_status_api", args=[self.active_reminder.id]), "get"),
+            (reverse("reminder_complete_api", args=[self.active_reminder.id]), "post"),
+        ]:
+            res = getattr(self.client, meth)(url)
+            self.assertEqual(res.status_code, 403, f"Expected 403 for unsigned {url}")
+
+    def test_inactive_user_cannot_login_or_trigger_calls(self):
+        res_login = self.client.post(
+            reverse("login"),
+            {"username": "disabled", "password": "strong-password-123"},
+        )
+        self.assertEqual(res_login.status_code, 200)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+        with patch.dict("os.environ", {"N8N_WEBHOOK_URL": "https://example.n8n.cloud/webhook/test"}):
+            ok, detail = send_reminder_to_n8n_with_detail(self.inactive_reminder)
+            self.assertFalse(ok)
+            self.assertIn("active authenticated", detail.lower())
+
+        tok = sign_reminder_id(self.inactive_reminder.id)
+        res_status = self.client.get(
+            reverse("reminder_status_api", args=[self.inactive_reminder.id]),
+            {"token": tok},
+        )
+        self.assertEqual(res_status.status_code, 200)
+        self.assertFalse(res_status.json()["should_call"])
+        self.assertEqual(res_status.json()["reason"], "user_inactive")
+
+        res_twiml = self.client.post(
+            f"{reverse('twilio_voice_twiml', args=[self.inactive_reminder.id])}?token={tok}"
+        )
+        self.assertEqual(res_twiml.status_code, 200)
+        self.assertIn("<Hangup/>", res_twiml.content.decode("utf-8"))
+        self.assertNotIn("<Gather", res_twiml.content.decode("utf-8"))
+
+        res_reply = self.client.post(
+            f"{reverse('twilio_voice_reply', args=[self.inactive_reminder.id])}?token={tok}",
+            {"SpeechResult": "call me in 30 minutes"},
+        )
+        self.assertEqual(res_reply.status_code, 403)
+
+    def test_active_user_can_login_use_app_and_logout_with_clean_css(self):
+        res_login_page = self.client.get(reverse("login"))
+        self.assertEqual(res_login_page.status_code, 200)
+        login_html = res_login_page.content.decode("utf-8")
+        self.assertNotIn("<style", login_html.lower())
+        self.assertNotIn("style=", login_html.lower())
+
+        res_login = self.client.post(
+            reverse("login"),
+            {"username": "alice", "password": "strong-password-123"},
+        )
+        self.assertRedirects(res_login, reverse("reminder_home"))
+
+        res_home = self.client.get(reverse("reminder_home"))
+        self.assertEqual(res_home.status_code, 200)
+        home_html = res_home.content.decode("utf-8")
+        self.assertIn("alice", home_html)
+        self.assertIn("Logout", home_html)
+
+        res_logout = self.client.post(reverse("logout"))
+        self.assertRedirects(res_logout, reverse("login"))
+        self.assertEqual(self.client.get(reverse("reminder_home")).status_code, 302)

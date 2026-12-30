@@ -2,6 +2,8 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    path('login/', views.login_view, name='login'),
+    path('logout/', views.logout_view, name='logout'),
     path('', views.reminder_home, name='reminder_home'),
     path('reminders/<int:reminder_id>/edit/', views.edit_reminder, name='edit_reminder'),
     path('reminders/<int:reminder_id>/delete/', views.delete_reminder, name='delete_reminder'),

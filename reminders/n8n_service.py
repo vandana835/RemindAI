@@ -45,6 +45,10 @@ def _build_public_callbacks(reminder):
 
 
 def send_reminder_to_n8n_with_detail(reminder, action="create"):
+    user = getattr(reminder, "user", None)
+    if not user or not user.is_authenticated or not user.is_active:
+        return False, "Only active authenticated users can schedule calls."
+
     webhook_url = os.getenv("N8N_WEBHOOK_URL", "").strip()
     if not webhook_url:
         return False, "N8N_WEBHOOK_URL is not configured in .env."

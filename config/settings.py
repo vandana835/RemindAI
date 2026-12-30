@@ -32,9 +32,9 @@ ALLOWED_HOSTS = [
     "127.0.0.1",
     ".vercel.app",
 ]
-LOGIN_URL = '/admin/login/'
+LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/'
-LOGOUT_REDIRECT_URL = '/admin/login/'
+LOGOUT_REDIRECT_URL = '/login/'
 
 CSRF_TRUSTED_ORIGINS = [
     "https://*.vercel.app",

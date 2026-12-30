@@ -46,6 +46,13 @@
                                 <span class="status-dot" aria-hidden="true"></span>
                                 <span id="assistant-status-text">Voice Ready</span>
                             </span>
+                            <div class="auth-bar">
+                                <span class="auth-user-pill" title="Signed in user">{{ request.user.username }}</span>
+                                <form method="POST" action="{% url 'logout' %}" class="auth-logout-form">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn-logout">Logout</button>
+                                </form>
+                            </div>
                         </div>
                         <p class="subtitle">Your AI-powered voice &amp; personal call reminder studio.</p>
                     </div>

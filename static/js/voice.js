@@ -583,6 +583,18 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
+    function handleAuthRedirect(res) {
+        if (res.status === 401) {
+            window.location.href = "/login/";
+            return true;
+        }
+        if (res.redirected) {
+            window.location.href = res.url;
+            return true;
+        }
+        return false;
+    }
+
     if (phoneForm) {
         phoneForm.addEventListener("submit", async function (event) {
             event.preventDefault();
@@ -596,8 +608,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     headers: { "X-Requested-With": "XMLHttpRequest" },
                     body: body,
                 });
-                if (res.redirected) {
-                    window.location.href = res.url;
+                if (handleAuthRedirect(res)) {
                     return;
                 }
                 const data = await res.json();
@@ -670,8 +681,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         headers: { "X-Requested-With": "XMLHttpRequest" },
                         body: body,
                     });
-                    if (res.redirected) {
-                        window.location.href = res.url;
+                    if (handleAuthRedirect(res)) {
                         return;
                     }
                     const data = await res.json();
@@ -722,8 +732,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     headers: { "X-Requested-With": "XMLHttpRequest" },
                     body: body,
                 });
-                if (res.redirected) {
-                    window.location.href = res.url;
+                if (handleAuthRedirect(res)) {
                     return;
                 }
                 const data = await res.json();
@@ -781,8 +790,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 body: formData,
             });
 
-            if (response.redirected) {
-                window.location.href = response.url;
+            if (handleAuthRedirect(response)) {
                 return;
             }
 
@@ -878,7 +886,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 cache: "no-store",
                 headers: { "X-Requested-With": "XMLHttpRequest" },
             });
-            if (!res.ok || res.redirected) {
+            if (handleAuthRedirect(res) || !res.ok) {
                 return;
             }
             const data = await res.json();

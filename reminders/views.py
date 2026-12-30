@@ -1,15 +1,20 @@
 
 from datetime import datetime, timedelta
+from functools import wraps
 import re
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from django.contrib.auth.decorators import login_required
+from django.conf import settings
+from django.contrib.auth import login as auth_login, logout as auth_logout
+from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.views import redirect_to_login
 from django.db import IntegrityError
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
@@ -277,7 +282,72 @@ def _split_recent_reminders(items):
     return upcoming, happened
 
 
-@login_required
+def authenticated_user_required(view_func):
+    """Allow access only to authenticated, active users across UI and AJAX endpoints."""
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated and user.is_active:
+            return view_func(request, *args, **kwargs)
+
+        if user and user.is_authenticated and not user.is_active:
+            auth_logout(request)
+
+        is_ajax = (
+            request.headers.get("X-Requested-With") == "XMLHttpRequest"
+            or request.path.startswith("/api/")
+        )
+        if is_ajax:
+            return JsonResponse(
+                {"ok": False, "error": "Authentication required."},
+                status=401,
+            )
+        return redirect_to_login(
+            request.get_full_path(),
+            login_url=settings.LOGIN_URL,
+        )
+
+    return _wrapped
+
+
+@never_cache
+def login_view(request):
+    if request.user.is_authenticated and request.user.is_active:
+        return redirect("reminder_home")
+
+    next_url = request.POST.get("next") or request.GET.get("next") or settings.LOGIN_REDIRECT_URL
+    form = AuthenticationForm(request, data=request.POST or None)
+
+    if request.method == "POST" and form.is_valid():
+        user = form.get_user()
+        if user and user.is_active:
+            auth_login(request, user)
+            if url_has_allowed_host_and_scheme(
+                next_url,
+                allowed_hosts={request.get_host()},
+                require_https=request.is_secure(),
+            ):
+                return redirect(next_url)
+            return redirect("reminder_home")
+
+    return render(
+        request,
+        "reminders/login.html",
+        {
+            "form": form,
+            "next": next_url,
+        },
+    )
+
+
+@require_POST
+def logout_view(request):
+    auth_logout(request)
+    return redirect("login")
+
+
+@never_cache
+@authenticated_user_required
 def reminder_home(request):
     response = ""
 
@@ -542,7 +612,7 @@ def reminder_home(request):
     )
 
 
-@login_required
+@authenticated_user_required
 @require_POST
 def edit_reminder(request, reminder_id):
     reminder = get_object_or_404(
@@ -646,7 +716,7 @@ def edit_reminder(request, reminder_id):
     return redirect("reminder_home")
 
 
-@login_required
+@authenticated_user_required
 @require_POST
 def delete_reminder(request, reminder_id):
     reminder = get_object_or_404(
@@ -667,7 +737,7 @@ def delete_reminder(request, reminder_id):
     return redirect("reminder_home")
 
 
-@login_required
+@authenticated_user_required
 @require_POST
 def update_phone_number(request):
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
@@ -724,7 +794,7 @@ def update_phone_number(request):
     return redirect("reminder_home")
 
 
-@login_required
+@authenticated_user_required
 @never_cache
 @require_GET
 def recent_reminders_json(request):
@@ -756,6 +826,8 @@ def twilio_voice_twiml(request, reminder_id):
     reminder = Reminder.objects.filter(id=reminder_id).first()
     if (
         not reminder
+        or not reminder.user_id
+        or not reminder.user.is_active
         or reminder.status == "cancelled"
         or not _expected_matches(reminder, request.GET.get("expected"))
     ):
@@ -793,6 +865,13 @@ def twilio_voice_reply(request, reminder_id):
         return HttpResponse("Unauthorized", status=403)
 
     reminder = get_object_or_404(Reminder, id=reminder_id)
+    if not reminder.user_id or not reminder.user.is_active:
+        twiml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response><Say>This account is inactive or unauthorized. Goodbye!</Say><Hangup/></Response>"
+        )
+        return HttpResponse(twiml, status=403, content_type="application/xml")
+
     speech_result = request.POST.get("SpeechResult", "")
 
     new_call_dt = extract_call_reschedule_datetime(speech_result)
@@ -852,7 +931,10 @@ def reminder_status_api(request, reminder_id):
             status=404,
         )
 
-    if reminder.status not in {"pending", "scheduled"}:
+    if not reminder.user_id or not reminder.user.is_active:
+        should_call = False
+        reason = "user_inactive"
+    elif reminder.status not in {"pending", "scheduled"}:
         should_call = False
         reason = reminder.status
     elif not _expected_matches(reminder, request.GET.get("expected")):
@@ -885,6 +967,8 @@ def reminder_complete_api(request, reminder_id):
     reminder = Reminder.objects.filter(id=reminder_id).first()
     if not reminder:
         return JsonResponse({"ok": False, "status": "deleted"}, status=404)
+    if not reminder.user_id or not reminder.user.is_active:
+        return JsonResponse({"ok": False, "status": "user_inactive"}, status=403)
 
     reminder.status = "completed"
     reminder.save(update_fields=["status", "updated_at"])

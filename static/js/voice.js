@@ -4,8 +4,6 @@ document.addEventListener("DOMContentLoaded", function () {
     const micButtonLabel = document.getElementById("mic-button-label");
     const geminiAudioBtn = document.getElementById("gemini-audio-button");
     const geminiAudioLabel = document.getElementById("gemini-audio-label");
-    const liveMicButton = document.getElementById("live-mic-button");
-    const liveMicLabel = document.getElementById("live-mic-label");
     const submitButton = document.getElementById("submit-button");
     const commandInput = document.getElementById("command");
     const inputMethod = document.getElementById("input_method");
@@ -35,16 +33,14 @@ document.addEventListener("DOMContentLoaded", function () {
     const VOICE_REPLY_STORAGE_KEY = "remindai_voice_reply";
     const VOICE_LANG_STORAGE_KEY = "remindai_voice_lang";
 
-    // micMode: "idle" | "single" | "live"
+    // micMode: "idle" | "single"
     let micMode = "idle";
-    let pendingMode = null;
     let isRecognizing = false;
     let isSubmitting = false;
     let pendingAutoSubmit = false;
     let committedText = commandInput.value.trim();
     let unsubmittedInterim = "";
     let nextResultIndex = 0;
-    let restartTimer = null;
     let interimFlushTimer = null;
     let consecutiveErrors = 0;
 
@@ -53,7 +49,6 @@ document.addEventListener("DOMContentLoaded", function () {
     let ttsSafetyTimer = null;
     let cachedVoices = [];
     let recognitionRef = null;
-    let startRecognitionRef = null;
     let stopVoiceRef = null;
 
     function loadVoices() {
@@ -89,11 +84,7 @@ document.addEventListener("DOMContentLoaded", function () {
         autoProceedToggle.checked = storedAutoProceed !== "false";
         autoProceedToggle.addEventListener("change", function () {
             localStorage.setItem(AUTO_PROCEED_STORAGE_KEY, String(autoProceedToggle.checked));
-            if (micMode === "live" && voiceStatus) {
-                voiceStatus.textContent = autoProceedToggle.checked
-                    ? "Live Mic ON (Auto-Proceed ON) — Speak and I will process automatically."
-                    : "Live Mic ON — Speak to type continuously.";
-            } else if (micMode === "single" && voiceStatus) {
+            if (micMode === "single" && voiceStatus) {
                 voiceStatus.textContent = autoProceedToggle.checked
                     ? "Speak (Auto-Proceed ON) — Say your command once."
                     : "Listening... Speak your command.";
@@ -181,10 +172,6 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         }
 
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
         if (isRecognizing && recognitionRef) {
             pausedForTts = true;
             try {
@@ -208,23 +195,11 @@ document.addEventListener("DOMContentLoaded", function () {
                 ttsSafetyTimer = null;
             }
             isSpeaking = false;
-            const wasPausedForTts = pausedForTts;
             pausedForTts = false;
             updateMicUI();
 
             if (typeof onAfterSpeak === "function") {
                 onAfterSpeak();
-                return;
-            }
-            if ((micMode === "live" || wasPausedForTts) && micMode === "live" && startRecognitionRef) {
-                if (voiceStatus && isAutoProceedEnabled()) {
-                    voiceStatus.textContent = "Live Mic ON — Speak your next command anytime.";
-                }
-                setTimeout(function () {
-                    if (micMode === "live" && !isSpeaking && startRecognitionRef) {
-                        startRecognitionRef();
-                    }
-                }, 180);
             }
         }
 
@@ -249,8 +224,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function updateMicUI() {
         const isSingle = micMode === "single";
-        const isLive = micMode === "live";
-        const anyActive = isSingle || isLive;
 
         if (micButton) {
             micButton.classList.toggle("is-listening", isSingle);
@@ -260,34 +233,19 @@ document.addEventListener("DOMContentLoaded", function () {
             micButtonLabel.textContent = isSingle ? "Listening..." : "Speak";
         }
 
-        if (liveMicButton) {
-            liveMicButton.classList.toggle("is-live", isLive);
-            liveMicButton.setAttribute("aria-pressed", String(isLive));
-        }
-        if (liveMicLabel) {
-            liveMicLabel.textContent = isLive ? "Live ON — Stop" : "Live Mic";
-        }
-
         if (voiceStatus) {
-            voiceStatus.classList.toggle("is-listening", anyActive);
+            voiceStatus.classList.toggle("is-listening", isSingle);
         }
 
         if (modeIndicator) {
-            modeIndicator.textContent = isLive
-                ? "Live Continuous"
-                : isSingle
-                ? "Single Speak"
-                : "Voice or Text";
+            modeIndicator.textContent = isSingle ? "Voice Listening" : "Voice or Text";
         }
 
         if (statusBadge && statusText) {
-            statusBadge.classList.toggle("is-live", !isSpeaking && isLive);
             statusBadge.classList.toggle("is-single", !isSpeaking && isSingle);
             statusBadge.classList.toggle("is-speaking", isSpeaking);
             statusText.textContent = isSpeaking
                 ? "Gemini Speaking"
-                : isLive
-                ? "Live Mic ON"
                 : isSingle
                 ? "Listening"
                 : "Voice Ready";
@@ -1008,14 +966,6 @@ document.addEventListener("DOMContentLoaded", function () {
             renderAssistantResponse(data);
             renderRecentReminders(data.recent_reminders);
 
-            if (micMode === "live" && voiceStatus) {
-                voiceStatus.textContent = isVoiceReplyEnabled()
-                    ? "Live Mic ON — Gemini replying..."
-                    : isAutoProceedEnabled()
-                    ? "Live Mic ON — Speak your next command anytime."
-                    : "Live Mic ON — Continue speaking or tap an option.";
-            }
-
             speakAssistantReply(data);
         } catch (err) {
             if (voiceStatus) {
@@ -1281,7 +1231,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 aiAudioSessionActive = false;
                 updateGeminiAudioUI(false, false);
                 if (voiceStatus) {
-                    voiceStatus.textContent = (data && data.error) || "Gemini audio failed. Try Speak or Live Mic.";
+                    voiceStatus.textContent = (data && data.error) || "Gemini audio failed. Try clicking Speak or AI Audio again.";
                 }
                 return;
             }
@@ -1456,9 +1406,6 @@ document.addEventListener("DOMContentLoaded", function () {
         if (micButton) {
             micButton.disabled = true;
         }
-        if (liveMicButton) {
-            liveMicButton.disabled = true;
-        }
         if (voiceStatus) {
             voiceStatus.textContent = "Speech recognition is not supported in this browser.";
         }
@@ -1476,9 +1423,8 @@ document.addEventListener("DOMContentLoaded", function () {
             const lang = getSelectedVoiceLang();
             localStorage.setItem(VOICE_LANG_STORAGE_KEY, lang);
             recognition.lang = lang;
-            if (micMode !== "idle") {
-                const activeMode = micMode;
-                startMode(activeMode);
+            if (micMode === "single") {
+                startSingleVoice();
             }
         });
     }
@@ -1488,7 +1434,7 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
         nextResultIndex = 0;
-        recognition.continuous = micMode === "live";
+        recognition.continuous = false;
         recognition.interimResults = true;
         try {
             recognition.start();
@@ -1497,16 +1443,9 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    startRecognitionRef = startRecognitionSafely;
-
     function stopVoice(statusMessage) {
-        pendingMode = null;
         micMode = "idle";
         unsubmittedInterim = "";
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
         if (interimFlushTimer) {
             clearTimeout(interimFlushTimer);
             interimFlushTimer = null;
@@ -1524,7 +1463,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     stopVoiceRef = stopVoice;
 
-    function startMode(targetMode) {
+    function startSingleVoice() {
         stopSpeaking();
         if (aiAudioSessionActive && isRecordingAudio && mediaRecorder) {
             aiAudioCancelledByUser = true;
@@ -1536,10 +1475,6 @@ document.addEventListener("DOMContentLoaded", function () {
                 cleanupAudioStream();
             }
         }
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
         if (interimFlushTimer) {
             clearTimeout(interimFlushTimer);
             interimFlushTimer = null;
@@ -1550,31 +1485,17 @@ document.addEventListener("DOMContentLoaded", function () {
         inputMethod.value = "voice";
 
         if (isRecognizing) {
-            pendingMode = targetMode;
-            micMode = "idle";
-            updateMicUI();
-            try {
-                recognition.stop();
-            } catch (err) {
-                // onend will start pendingMode
-            }
+            stopVoice();
             return;
         }
 
-        micMode = targetMode;
-        pendingMode = null;
+        micMode = "single";
         updateMicUI();
 
         if (voiceStatus) {
-            if (targetMode === "live") {
-                voiceStatus.textContent = isAutoProceedEnabled()
-                    ? "Live Mic ON (Auto-Proceed ON)... Say 'Hi' or speak your reminder."
-                    : "Live Mic ON — Speak to type continuously.";
-            } else {
-                voiceStatus.textContent = isAutoProceedEnabled()
-                    ? "Speak now (Auto-Proceed ON)... Say 'Hi' or your reminder."
-                    : "Listening... Speak your command.";
-            }
+            voiceStatus.textContent = isAutoProceedEnabled()
+                ? "Speak now (Auto-Proceed ON)... Say 'Hi' or your reminder."
+                : "Listening... Speak your command.";
         }
 
         startRecognitionSafely();
@@ -1586,18 +1507,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 stopVoice("Speak stopped.");
                 return;
             }
-            startMode("single");
-        });
-    }
-
-    if (liveMicButton) {
-        liveMicButton.addEventListener("click", function () {
-            if (micMode === "live") {
-                stopSpeaking();
-                stopVoice("Live Mic paused.");
-                return;
-            }
-            startMode("live");
+            startSingleVoice();
         });
     }
 
@@ -1683,7 +1593,6 @@ document.addEventListener("DOMContentLoaded", function () {
             event.error === "service-not-allowed" ||
             event.error === "audio-capture"
         ) {
-            pendingMode = null;
             micMode = "idle";
             isRecognizing = false;
             updateMicUI();
@@ -1720,18 +1629,6 @@ document.addEventListener("DOMContentLoaded", function () {
             if (pendingSpeech) {
                 submitCommand(pendingSpeech, "voice");
             }
-        }
-
-        if (pendingMode) {
-            const nextMode = pendingMode;
-            pendingMode = null;
-            startMode(nextMode);
-            return;
-        }
-
-        if (micMode === "live") {
-            restartTimer = setTimeout(startRecognitionSafely, 150);
-            return;
         }
 
         if (micMode === "single") {

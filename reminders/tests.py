@@ -164,7 +164,8 @@ class ReminderFlowTests(TestCase):
         self.assertNotIn("style=", html.lower())
         self.assertIn("auto-proceed-toggle", html)
         self.assertIn("mic-button", html)
-        self.assertIn("live-mic-button", html)
+        self.assertIn("gemini-audio-button", html)
+        self.assertNotIn("live-mic-button", html)
         self.assertIn("reminders-list", html)
         self.assertIn("phone-form", html)
 

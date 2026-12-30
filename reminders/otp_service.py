@@ -1,11 +1,10 @@
 import logging
-import os
 import secrets
+import smtplib
 
 from django.conf import settings
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives
 from django.utils.html import escape
-import requests
 
 logger = logging.getLogger(__name__)
 
@@ -29,17 +28,24 @@ def mask_email(email):
 
 
 def is_email_delivery_configured():
-    """Return True when real email delivery or non-console test/dev backend is active."""
-    if os.getenv("RESEND_API_KEY", "").strip():
-        return True
+    """Return True when SMTP (or test/dev backend) is properly configured."""
     backend = getattr(settings, "EMAIL_BACKEND", "")
+    if backend == "django.core.mail.backends.smtp.EmailBackend":
+        return bool(getattr(settings, "EMAIL_HOST", "").strip())
     if backend != "django.core.mail.backends.console.EmailBackend":
         return True
     return bool(settings.DEBUG)
 
 
 def send_registration_otp_email(email, username, otp_code):
-    """Send the 6-digit registration verification OTP to the given email address."""
+    """Send the 6-digit registration verification OTP to the user via configured SMTP."""
+    if not is_email_delivery_configured():
+        return (
+            False,
+            "SMTP email delivery is not configured yet on the server. "
+            "Set EMAIL_HOST_USER and EMAIL_HOST_PASSWORD (and optional EMAIL_HOST).",
+        )
+
     subject = "RemindAI — Your Email Verification OTP"
     text_body = (
         f"Hello {username},\n\n"
@@ -63,48 +69,24 @@ def send_registration_otp_email(email, username, otp_code):
         "</div>"
     )
 
-    resend_key = os.getenv("RESEND_API_KEY", "").strip()
-    if resend_key:
-        from_email = os.getenv("DEFAULT_FROM_EMAIL", "").strip() or "RemindAI <onboarding@resend.dev>"
-        try:
-            resp = requests.post(
-                "https://api.resend.com/emails",
-                headers={
-                    "Authorization": f"Bearer {resend_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "from": from_email,
-                    "to": [email],
-                    "subject": subject,
-                    "text": text_body,
-                    "html": html_body,
-                },
-                timeout=10,
-            )
-            resp.raise_for_status()
-            return True, ""
-        except requests.RequestException as exc:
-            logger.warning("Resend OTP email failed: %s", exc)
-            return False, "Could not send verification email right now. Please try again."
-
-    if not is_email_delivery_configured():
-        return (
-            False,
-            "Email OTP delivery is not configured yet on the server. "
-            "Set EMAIL_HOST_USER and EMAIL_HOST_PASSWORD (or RESEND_API_KEY).",
-        )
-
     try:
-        send_mail(
+        message = EmailMultiAlternatives(
             subject=subject,
-            message=text_body,
+            body=text_body,
             from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[email],
-            html_message=html_body,
-            fail_silently=False,
+            to=[email],
         )
+        message.attach_alternative(html_body, "text/html")
+        sent_count = message.send(fail_silently=False)
+        if not sent_count:
+            return False, "SMTP server did not accept the verification email."
         return True, ""
-    except Exception as exc:
+    except smtplib.SMTPAuthenticationError as exc:
+        logger.warning("SMTP authentication failed when sending OTP: %s", exc)
+        return False, "SMTP authentication failed. Check EMAIL_HOST_USER and EMAIL_HOST_PASSWORD."
+    except (smtplib.SMTPException, OSError) as exc:
         logger.warning("SMTP OTP email failed: %s", exc)
+        return False, "Could not send verification email via SMTP. Check SMTP host/port settings."
+    except Exception as exc:
+        logger.warning("Unexpected OTP email failure: %s", exc)
         return False, "Could not send verification email. Please verify email settings and try again."

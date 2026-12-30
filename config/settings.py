@@ -177,26 +177,36 @@ WHITENOISE_AUTOREFRESH = DEBUG
 
 
 # --------------------------------------------------
-# EMAIL CONFIGURATION
+# EMAIL (SMTP) CONFIGURATION
 # --------------------------------------------------
+
+
+def _env_bool(name, default=False):
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
 
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "").strip()
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "").strip()
 EMAIL_HOST = os.getenv("EMAIL_HOST", "").strip() or (
     "smtp.gmail.com" if EMAIL_HOST_USER and EMAIL_HOST_PASSWORD else ""
 )
-EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
-EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True") == "True"
-EMAIL_TIMEOUT = 10
-DEFAULT_FROM_EMAIL = (
-    os.getenv("DEFAULT_FROM_EMAIL", "").strip()
-    or EMAIL_HOST_USER
-    or "RemindAI <noreply@remindai.app>"
+EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", default=False)
+EMAIL_USE_TLS = False if EMAIL_USE_SSL else _env_bool("EMAIL_USE_TLS", default=True)
+EMAIL_PORT = int((os.getenv("EMAIL_PORT") or ("465" if EMAIL_USE_SSL else "587")).strip())
+EMAIL_TIMEOUT = 15
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "").strip() or (
+    f"RemindAI <{EMAIL_HOST_USER}>"
+    if "@" in EMAIL_HOST_USER
+    else "RemindAI <noreply@remindai.app>"
 )
 
+_is_local_smtp = EMAIL_HOST.lower() in {"localhost", "127.0.0.1", "mailhog"}
 if os.getenv("EMAIL_BACKEND"):
-    EMAIL_BACKEND = os.getenv("EMAIL_BACKEND")
-elif EMAIL_HOST and EMAIL_HOST_USER and EMAIL_HOST_PASSWORD:
+    EMAIL_BACKEND = os.getenv("EMAIL_BACKEND").strip()
+elif EMAIL_HOST and ((EMAIL_HOST_USER and EMAIL_HOST_PASSWORD) or _is_local_smtp):
     EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 else:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"

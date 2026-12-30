@@ -824,16 +824,76 @@ class EmailOTPRegistrationTests(TestCase):
             DEBUG=False,
             EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
         ):
-            with patch.dict("os.environ", {"RESEND_API_KEY": ""}):
-                res_prod = self.client.post(
+            res_prod = self.client.post(
+                reverse("register"),
+                {
+                    "username": "noconfig",
+                    "email": "noconfig@example.com",
+                    "password": "StrongPass!234",
+                    "confirm_password": "StrongPass!234",
+                },
+            )
+            self.assertEqual(res_prod.status_code, 200)
+            self.assertIn("SMTP email delivery is not configured", res_prod.content.decode("utf-8"))
+            self.assertFalse(User.objects.filter(username="noconfig").exists())
+
+    def test_registration_uses_smtp_backend_and_handles_smtp_errors(self):
+        captured = {}
+
+        def _fake_smtp_send(backend_self, email_messages):
+            captured["count"] = len(email_messages)
+            captured["msg"] = email_messages[0]
+            return len(email_messages)
+
+        with override_settings(
+            DEBUG=False,
+            EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",
+            EMAIL_HOST="smtp.gmail.com",
+            EMAIL_PORT=587,
+            EMAIL_USE_TLS=True,
+            EMAIL_USE_SSL=False,
+            EMAIL_HOST_USER="sender@gmail.com",
+            EMAIL_HOST_PASSWORD="app-password",
+            DEFAULT_FROM_EMAIL="RemindAI <sender@gmail.com>",
+        ):
+            with patch(
+                "django.core.mail.backends.smtp.EmailBackend.send_messages",
+                autospec=True,
+                side_effect=_fake_smtp_send,
+            ):
+                res = self.client.post(
                     reverse("register"),
                     {
-                        "username": "noconfig",
-                        "email": "noconfig@example.com",
-                        "password": "StrongPass!234",
-                        "confirm_password": "StrongPass!234",
+                        "username": "smtpuser",
+                        "email": "smtpuser@example.com",
+                        "password": "VelvetSky!9482",
+                        "confirm_password": "VelvetSky!9482",
                     },
                 )
-                self.assertEqual(res_prod.status_code, 200)
-                self.assertIn("Email OTP delivery is not configured", res_prod.content.decode("utf-8"))
-                self.assertFalse(User.objects.filter(username="noconfig").exists())
+                self.assertRedirects(res, reverse("verify_otp"))
+                self.assertEqual(captured["count"], 1)
+                msg = captured["msg"]
+                self.assertEqual(msg.to, ["smtpuser@example.com"])
+                self.assertEqual(msg.from_email, "RemindAI <sender@gmail.com>")
+                self.assertRegex(msg.body, r"\b\d{6}\b")
+                self.assertEqual(msg.alternatives[0][1], "text/html")
+
+            with patch(
+                "django.core.mail.EmailMultiAlternatives.send",
+                side_effect=__import__("smtplib").SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted"),
+            ):
+                res_err = self.client.post(
+                    reverse("register"),
+                    {
+                        "username": "badauthuser",
+                        "email": "badauth@example.com",
+                        "password": "VelvetSky!9482",
+                        "confirm_password": "VelvetSky!9482",
+                    },
+                )
+                self.assertEqual(res_err.status_code, 200)
+                self.assertIn("SMTP authentication failed", res_err.content.decode("utf-8"))
+                self.assertFalse(User.objects.filter(username="badauthuser").exists())
+                self.assertFalse(
+                    EmailVerificationOTP.objects.filter(email="badauth@example.com", is_used=False).exists()
+                )

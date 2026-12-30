@@ -98,15 +98,18 @@
 
                 <div class="login-field">
                     <label for="id_password" class="composer-label">Password</label>
-                    <input
-                        type="password"
-                        id="id_password"
-                        name="password"
-                        class="card-field-input login-input"
-                        placeholder="Create a strong password"
-                        autocomplete="new-password"
-                        required
-                    >
+                    <div class="password-input-wrap">
+                        <input
+                            type="password"
+                            id="id_password"
+                            name="password"
+                            class="card-field-input login-input"
+                            placeholder="Create a strong password"
+                            autocomplete="new-password"
+                            required
+                        >
+                        {% include "reminders/partials/password_toggle_btn.html" with target_id="id_password" label="password" %}
+                    </div>
                     {% for error in form.password.errors %}
                     <p class="field-error">{{ error }}</p>
                     {% endfor %}
@@ -114,15 +117,18 @@
 
                 <div class="login-field">
                     <label for="id_confirm_password" class="composer-label">Confirm Password</label>
-                    <input
-                        type="password"
-                        id="id_confirm_password"
-                        name="confirm_password"
-                        class="card-field-input login-input"
-                        placeholder="Re-enter password"
-                        autocomplete="new-password"
-                        required
-                    >
+                    <div class="password-input-wrap">
+                        <input
+                            type="password"
+                            id="id_confirm_password"
+                            name="confirm_password"
+                            class="card-field-input login-input"
+                            placeholder="Re-enter password"
+                            autocomplete="new-password"
+                            required
+                        >
+                        {% include "reminders/partials/password_toggle_btn.html" with target_id="id_confirm_password" label="confirm password" %}
+                    </div>
                     {% for error in form.confirm_password.errors %}
                     <p class="field-error">{{ error }}</p>
                     {% endfor %}
@@ -143,6 +149,8 @@
             </div>
         </section>
     </main>
+
+    <script src="{% static 'js/auth.js' %}" defer></script>
 </body>
 
 </html>

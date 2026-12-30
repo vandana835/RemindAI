@@ -678,6 +678,9 @@ class AuthenticationAndAccessTests(TestCase):
         res_login_page = self.client.get(reverse("login"))
         self.assertEqual(res_login_page.status_code, 200)
         login_html = res_login_page.content.decode("utf-8")
+        self.assertIn("data-password-toggle", login_html)
+        self.assertIn('data-target="id_password"', login_html)
+        self.assertIn("js/auth.js", login_html)
         self.assertNotIn("<style", login_html.lower())
         self.assertNotIn("style=", login_html.lower())
 
@@ -721,6 +724,10 @@ class EmailOTPRegistrationTests(TestCase):
         res_page = self.client.get(reverse("register"))
         self.assertEqual(res_page.status_code, 200)
         reg_html = res_page.content.decode("utf-8")
+        self.assertEqual(reg_html.count("data-password-toggle"), 2)
+        self.assertIn('data-target="id_password"', reg_html)
+        self.assertIn('data-target="id_confirm_password"', reg_html)
+        self.assertIn("js/auth.js", reg_html)
         self.assertNotIn("<style", reg_html.lower())
         self.assertNotIn("style=", reg_html.lower())
 

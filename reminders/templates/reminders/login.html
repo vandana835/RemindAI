@@ -75,15 +75,18 @@
 
                 <div class="login-field">
                     <label for="id_password" class="composer-label">Password</label>
-                    <input
-                        type="password"
-                        id="id_password"
-                        name="password"
-                        class="card-field-input login-input"
-                        placeholder="Enter your password"
-                        autocomplete="current-password"
-                        required
-                    >
+                    <div class="password-input-wrap">
+                        <input
+                            type="password"
+                            id="id_password"
+                            name="password"
+                            class="card-field-input login-input"
+                            placeholder="Enter your password"
+                            autocomplete="current-password"
+                            required
+                        >
+                        {% include "reminders/partials/password_toggle_btn.html" with target_id="id_password" label="password" %}
+                    </div>
                 </div>
 
                 <button type="submit" class="btn btn-primary login-submit-btn">
@@ -101,6 +104,8 @@
             </div>
         </section>
     </main>
+
+    <script src="{% static 'js/auth.js' %}" defer></script>
 </body>
 
 </html>

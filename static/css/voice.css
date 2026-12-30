@@ -1710,6 +1710,72 @@ textarea:focus {
     gap: 12px;
 }
 
+/* Password Visibility Toggle */
+.password-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.password-input-wrap .login-input {
+    padding-right: 46px;
+}
+
+.password-input-wrap input::-ms-reveal,
+.password-input-wrap input::-ms-clear {
+    display: none;
+}
+
+.password-toggle-btn {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.password-toggle-btn:hover,
+.password-toggle-btn:focus-visible {
+    color: var(--cyan);
+    background: rgba(34, 211, 238, 0.1);
+    border-color: rgba(34, 211, 238, 0.28);
+    outline: none;
+}
+
+.password-toggle-btn[data-visible="true"] {
+    color: var(--cyan);
+    background: rgba(34, 211, 238, 0.12);
+}
+
+.password-toggle-btn svg {
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+}
+
+.password-toggle-btn .icon-eye-off {
+    display: none;
+}
+
+.password-toggle-btn[data-visible="true"] .icon-eye {
+    display: none;
+}
+
+.password-toggle-btn[data-visible="true"] .icon-eye-off {
+    display: block;
+}
+
 /* Responsive */
 @media (max-width: 1020px) {
     .studio-layout {

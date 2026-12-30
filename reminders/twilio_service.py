@@ -12,6 +12,16 @@ REPEAT_SPEECH_PATTERN = re.compile(
     r"(?:\b(?:repeat|again|what|pardon|sorry|didn't hear|dubara|dobara|phir)\b|दोबारा|फिर)",
     re.IGNORECASE,
 )
+_CLOSING_PHRASE_PART = (
+    r"(?:thank\s*you(?:\s+(?:so|very)\s+much)?|thanks(?:\s+a\s+lot)?|thanku|"
+    r"ok(?:ay)?|alright|got\s*it|sure|yes|ji|hanji|haan\s*ji|bye|goodbye|"
+    r"theek\s*hai|thik\s*hai|accha|achha|dhanyawad|shukriya|"
+    r"धन्यवाद|शुक्रिया|ठीक\s*है|अलविदा|नमस्ते|जी|हाँ|अच्छा)"
+)
+CLOSING_SPEECH_PATTERN = re.compile(
+    rf"^\s*{_CLOSING_PHRASE_PART}(?:[\s,!.\-?]+{_CLOSING_PHRASE_PART})*[\s,!.\-?]*$",
+    re.IGNORECASE,
+)
 
 VOICE_NAME = "Polly.Aditi"
 VOICE_LANG_EN = "en-IN"

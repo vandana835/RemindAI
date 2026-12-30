@@ -53,6 +53,7 @@ from .otp_service import (
 )
 from .reminder_service import save_reminder
 from .twilio_service import (
+    CLOSING_SPEECH_PATTERN,
     REPEAT_SPEECH_PATTERN,
     build_spoken_message,
     build_twiml_greeting,
@@ -1243,6 +1244,7 @@ def twilio_voice_reply(request, reminder_id):
         not new_call_dt
         and speech_result.strip()
         and not REPEAT_SPEECH_PATTERN.search(speech_result)
+        and not CLOSING_SPEECH_PATTERN.match(speech_result.strip())
     ):
         gem_reply = parse_twilio_reply_with_gemini(
             speech_result,

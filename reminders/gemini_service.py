@@ -13,7 +13,8 @@ from .language_service import detect_command_language
 logger = logging.getLogger(__name__)
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS = ("gemini-3.1-flash-lite",)
 
 REMINDER_RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -84,8 +85,13 @@ def is_gemini_configured():
     return bool(get_gemini_api_key())
 
 
-def _get_gemini_model():
-    return (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+def _get_gemini_models(allow_fallback=True):
+    custom = (os.getenv("GEMINI_MODEL") or "").strip()
+    if custom:
+        return (custom,)
+    if allow_fallback:
+        return (DEFAULT_GEMINI_MODEL,) + FALLBACK_GEMINI_MODELS
+    return (DEFAULT_GEMINI_MODEL,)
 
 
 def _call_gemini_json(parts, response_schema, timeout=15):
@@ -94,8 +100,7 @@ def _call_gemini_json(parts, response_schema, timeout=15):
     if not api_key:
         return None, "GEMINI_API_KEY is not configured."
 
-    model = _get_gemini_model()
-    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    models = _get_gemini_models(allow_fallback=timeout >= 8)
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
@@ -105,36 +110,46 @@ def _call_gemini_json(parts, response_schema, timeout=15):
         },
     }
 
-    try:
-        resp = requests.post(
-            url,
-            headers={
-                "x-goog-api-key": api_key,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=timeout,
-        )
-        if resp.status_code == 401 or resp.status_code == 403:
-            logger.warning("Gemini API auth/permission error (%s)", resp.status_code)
-            return None, "Gemini API key was rejected."
-        if resp.status_code == 429:
-            logger.warning("Gemini API rate limit hit (429)")
-            return None, "Gemini API quota/rate limit reached."
-        resp.raise_for_status()
+    last_err = "Could not reach Gemini right now."
+    for idx, model in enumerate(models):
+        url = f"{GEMINI_API_BASE}/{model}:generateContent"
+        try:
+            resp = requests.post(
+                url,
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=timeout,
+            )
+            if resp.status_code in {401, 403}:
+                logger.warning("Gemini API auth/permission error (%s)", resp.status_code)
+                return None, "Gemini API key was rejected."
+            if resp.status_code == 429:
+                logger.warning("Gemini API rate limit hit (429)")
+                return None, "Gemini API quota/rate limit reached."
+            if resp.status_code in {404, 503} and idx + 1 < len(models):
+                logger.warning("Gemini model %s returned %s; trying fallback model", model, resp.status_code)
+                continue
+            resp.raise_for_status()
 
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        if not candidates:
-            return None, "Gemini returned no response candidates."
-        res_parts = (candidates[0].get("content") or {}).get("parts") or []
-        raw_text = "".join(p.get("text", "") for p in res_parts).strip()
-        if not raw_text:
-            return None, "Gemini returned an empty payload."
-        return json.loads(raw_text), ""
-    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        logger.warning("Gemini request failed cleanly, using fallback: %s", exc)
-        return None, "Could not reach Gemini right now."
+            data = resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                return None, "Gemini returned no response candidates."
+            res_parts = (candidates[0].get("content") or {}).get("parts") or []
+            raw_text = "".join(
+                p.get("text", "") for p in res_parts if not p.get("thought")
+            ).strip()
+            if not raw_text:
+                return None, "Gemini returned an empty payload."
+            return json.loads(raw_text), ""
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Gemini request failed cleanly (%s), using fallback: %s", model, exc)
+            last_err = "Could not reach Gemini right now."
+
+    return None, last_err
 
 
 def _parse_ist_datetime(raw_iso):

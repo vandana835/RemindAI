@@ -67,6 +67,9 @@ class ParserTests(TestCase):
 
 class ReminderFlowTests(TestCase):
     def setUp(self):
+        gemini_patch = patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""})
+        gemini_patch.start()
+        self.addCleanup(gemini_patch.stop)
         self.user = User.objects.create_user(username="tester", password="secret")
         UserProfile.objects.create(user=self.user, phone_number="+919876543210")
         self.client.force_login(self.user)
@@ -899,6 +902,9 @@ class EmailOTPRegistrationTests(TestCase):
 
 class BilingualVoiceAutoScheduleTests(TestCase):
     def setUp(self):
+        gemini_patch = patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""})
+        gemini_patch.start()
+        self.addCleanup(gemini_patch.stop)
         self.user = User.objects.create_user(username="voiceuser", password="secret")
         UserProfile.objects.create(user=self.user, phone_number="+919876543210")
         self.client.force_login(self.user)

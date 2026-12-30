@@ -2,6 +2,8 @@ document.addEventListener("DOMContentLoaded", function () {
     const form = document.getElementById("reminder-form");
     const micButton = document.getElementById("mic-button");
     const micButtonLabel = document.getElementById("mic-button-label");
+    const geminiAudioBtn = document.getElementById("gemini-audio-button");
+    const geminiAudioLabel = document.getElementById("gemini-audio-label");
     const liveMicButton = document.getElementById("live-mic-button");
     const liveMicLabel = document.getElementById("live-mic-label");
     const submitButton = document.getElementById("submit-button");
@@ -142,7 +144,9 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const title = document.createElement("span");
         title.className = "response-title";
-        title.textContent = "RemindAI Assistant";
+        title.textContent = data.ai_provider === "gemini"
+            ? "RemindAI \u2022 Gemini"
+            : "RemindAI Assistant";
 
         header.appendChild(iconWrap);
         header.appendChild(title);
@@ -934,6 +938,182 @@ document.addEventListener("DOMContentLoaded", function () {
                 pollTimerId = null;
             }
         });
+    }
+
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let audioStream = null;
+    let audioStopTimer = null;
+    let isRecordingAudio = false;
+
+    function cleanupAudioStream() {
+        if (audioStopTimer) {
+            clearTimeout(audioStopTimer);
+            audioStopTimer = null;
+        }
+        if (audioStream) {
+            audioStream.getTracks().forEach(function (track) {
+                track.stop();
+            });
+            audioStream = null;
+        }
+    }
+
+    function updateGeminiAudioUI(recording, sending) {
+        if (!geminiAudioBtn || !geminiAudioLabel) {
+            return;
+        }
+        geminiAudioBtn.classList.toggle("is-recording", Boolean(recording));
+        geminiAudioBtn.setAttribute("aria-pressed", String(Boolean(recording)));
+        geminiAudioBtn.disabled = Boolean(sending);
+        if (sending) {
+            geminiAudioLabel.textContent = "Gemini Thinking...";
+        } else if (recording) {
+            geminiAudioLabel.textContent = "Send Audio";
+        } else {
+            geminiAudioLabel.textContent = "AI Audio";
+        }
+    }
+
+    async function sendAudioToGemini(blob, mimeType) {
+        if (!geminiAudioBtn || !geminiAudioBtn.dataset.audioUrl) {
+            return;
+        }
+        updateGeminiAudioUI(false, true);
+        if (voiceStatus) {
+            voiceStatus.textContent = "Sending voice audio directly to Gemini AI...";
+        }
+        const formData = new FormData();
+        const csrfInput = form.querySelector('input[name="csrfmiddlewaretoken"]');
+        if (csrfInput) {
+            formData.append("csrfmiddlewaretoken", csrfInput.value);
+        }
+        const ext = (mimeType || "").includes("mp4")
+            ? "m4a"
+            : (mimeType || "").includes("ogg")
+            ? "ogg"
+            : "webm";
+        formData.append("audio", blob, "voice-command." + ext);
+        formData.append("voice_lang", getSelectedVoiceLang());
+
+        try {
+            const res = await fetch(geminiAudioBtn.dataset.audioUrl, {
+                method: "POST",
+                headers: { "X-Requested-With": "XMLHttpRequest" },
+                body: formData,
+            });
+            if (handleAuthRedirect(res)) {
+                return;
+            }
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                if (voiceStatus) {
+                    voiceStatus.textContent = (data && data.error) || "Gemini audio failed. Try Speak or Live Mic.";
+                }
+                return;
+            }
+            if (voiceStatus) {
+                voiceStatus.textContent = data.transcript
+                    ? 'Gemini heard: "' + data.transcript + '"'
+                    : "Gemini audio processed.";
+            }
+            renderAssistantResponse(data);
+            renderRecentReminders(data.recent_reminders);
+        } catch (err) {
+            if (voiceStatus) {
+                voiceStatus.textContent = "Could not send audio to Gemini. Please try again.";
+            }
+        } finally {
+            updateGeminiAudioUI(false, false);
+        }
+    }
+
+    if (geminiAudioBtn) {
+        const supportsAudioRec = Boolean(
+            navigator.mediaDevices &&
+            navigator.mediaDevices.getUserMedia &&
+            window.MediaRecorder
+        );
+        if (!supportsAudioRec) {
+            geminiAudioBtn.disabled = true;
+            geminiAudioBtn.title = "Audio recording is not supported in this browser";
+        } else {
+            geminiAudioBtn.addEventListener("click", async function () {
+                if (isRecordingAudio && mediaRecorder) {
+                    isRecordingAudio = false;
+                    updateGeminiAudioUI(false, true);
+                    try {
+                        mediaRecorder.stop();
+                    } catch (err) {
+                        cleanupAudioStream();
+                        updateGeminiAudioUI(false, false);
+                    }
+                    return;
+                }
+
+                // Pause SpeechRecognition if running so mic streams don't conflict
+                if (micMode !== "idle" && typeof stopVoice === "function") {
+                    stopVoice();
+                }
+
+                try {
+                    audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+                    let chosenType = "";
+                    for (let i = 0; i < preferredTypes.length; i += 1) {
+                        if (MediaRecorder.isTypeSupported(preferredTypes[i])) {
+                            chosenType = preferredTypes[i];
+                            break;
+                        }
+                    }
+                    audioChunks = [];
+                    mediaRecorder = chosenType
+                        ? new MediaRecorder(audioStream, { mimeType: chosenType })
+                        : new MediaRecorder(audioStream);
+
+                    mediaRecorder.ondataavailable = function (ev) {
+                        if (ev.data && ev.data.size > 0) {
+                            audioChunks.push(ev.data);
+                        }
+                    };
+
+                    mediaRecorder.onstop = function () {
+                        const finalMime = (mediaRecorder && mediaRecorder.mimeType) || chosenType || "audio/webm";
+                        const blob = new Blob(audioChunks, { type: finalMime });
+                        cleanupAudioStream();
+                        isRecordingAudio = false;
+                        if (!blob || blob.size < 256) {
+                            updateGeminiAudioUI(false, false);
+                            if (voiceStatus) {
+                                voiceStatus.textContent = "Recording was too short. Hold/speak a bit longer.";
+                            }
+                            return;
+                        }
+                        sendAudioToGemini(blob, finalMime);
+                    };
+
+                    isRecordingAudio = true;
+                    updateGeminiAudioUI(true, false);
+                    if (voiceStatus) {
+                        voiceStatus.textContent = "Recording for Gemini AI... Speak in Hindi or English, then click Send Audio.";
+                    }
+                    mediaRecorder.start();
+                    audioStopTimer = setTimeout(function () {
+                        if (isRecordingAudio && mediaRecorder && mediaRecorder.state === "recording") {
+                            isRecordingAudio = false;
+                            mediaRecorder.stop();
+                        }
+                    }, 20000);
+                } catch (err) {
+                    cleanupAudioStream();
+                    isRecordingAudio = false;
+                    updateGeminiAudioUI(false, false);
+                    if (voiceStatus) {
+                        voiceStatus.textContent = "Microphone permission is required for AI Audio recording.";
+                    }
+                }
+            });
+        }
     }
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;

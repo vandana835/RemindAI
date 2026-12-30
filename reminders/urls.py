@@ -12,6 +12,7 @@ urlpatterns = [
     path('reminders/<int:reminder_id>/delete/', views.delete_reminder, name='delete_reminder'),
     path('profile/phone/', views.update_phone_number, name='update_phone_number'),
     path('api/reminders/recent/', views.recent_reminders_json, name='recent_reminders_json'),
+    path('api/voice/audio/', views.voice_audio_command, name='voice_audio_command'),
     path('twilio/voice/<int:reminder_id>/', views.twilio_voice_twiml, name='twilio_voice_twiml'),
     path('twilio/voice/<int:reminder_id>/reply/', views.twilio_voice_reply, name='twilio_voice_reply'),
     path('api/reminders/<int:reminder_id>/status/', views.reminder_status_api, name='reminder_status_api'),

@@ -128,6 +128,14 @@
                         <span id="mic-button-label">Speak</span>
                     </button>
 
+                    <button type="button" id="gemini-audio-button" class="btn btn-ai-audio" data-audio-url="{% url 'voice_audio_command' %}" aria-pressed="false" title="Record voice directly and send audio to Gemini AI">
+                        <span class="ai-audio-dot" aria-hidden="true"></span>
+                        <svg class="btn-icon ai-audio-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+                        </svg>
+                        <span id="gemini-audio-label">AI Audio</span>
+                    </button>
+
                     <button type="button" id="live-mic-button" class="btn btn-live" aria-pressed="false" title="Keep microphone continuously ON across replies">
                         <span class="live-dot" aria-hidden="true"></span>
                         <span class="live-bars" aria-hidden="true">
@@ -158,7 +166,7 @@
                                 <path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/>
                             </svg>
                         </span>
-                        <span class="response-title">RemindAI Assistant</span>
+                        <span class="response-title">{% if ai_provider == 'gemini' %}RemindAI &bull; Gemini{% else %}RemindAI Assistant{% endif %}</span>
                     </div>
                     <p class="response-message">{{ response }}</p>
                     {% if quick_options %}

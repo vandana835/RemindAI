@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.auth.models import User
 from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -1039,3 +1040,177 @@ class BilingualVoiceAutoScheduleTests(TestCase):
         ).content.decode("utf-8")
         self.assertIn('language="en-IN"', xml_en_greet)
         self.assertIn("Hello! This is your RemindAI assistant.", xml_en_greet)
+
+
+class GeminiIntelligenceTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="gemuser", password="secret")
+        UserProfile.objects.create(user=self.user, phone_number="+919876543210")
+
+    def _mock_gemini_response(self, payload_dict):
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": json.dumps(payload_dict)}]
+                    }
+                }
+            ]
+        }
+        return mock_resp
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_gemini_text_intent_parsing_auto_schedules_and_falls_back_on_error(self, mock_n8n):
+        self.client.force_login(self.user)
+        india_tz = ZoneInfo("Asia/Kolkata")
+        future_evt = (timezone.now().astimezone(india_tz) + timedelta(days=2)).replace(
+            hour=15, minute=0, second=0, microsecond=0
+        )
+
+        gemini_payload = {
+            "transcript": "yar parso dopahar 3 baje dentist ke paas jana hai 20 min pehle yaad dilana",
+            "intent": "schedule",
+            "title": "Dentist Appointment",
+            "event_datetime_iso": future_evt.isoformat(),
+            "advance_notice_minutes": 20,
+            "language": "hi",
+            "reply_message": "",
+        }
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-gem-key"}),
+            patch("reminders.gemini_service.requests.post", return_value=self._mock_gemini_response(gemini_payload)) as mock_post,
+        ):
+            res = self.client.post(
+                reverse("reminder_home"),
+                {"command": gemini_payload["transcript"], "input_method": "voice"},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertEqual(data["ai_provider"], "gemini")
+            self.assertEqual(data["stage"], "idle")
+            self.assertIn("Hindi me call aayegi", data["response"])
+            mock_post.assert_called_once()
+            self.assertEqual(mock_post.call_args.kwargs["headers"]["x-goog-api-key"], "test-gem-key")
+
+        rem = Reminder.objects.get(user=self.user, title="Dentist Appointment")
+        self.assertEqual(rem.advance_notice_minutes, 20)
+        self.assertEqual(rem.language, "hi")
+        self.assertEqual(rem.status, "scheduled")
+
+        # Fallback to deterministic local parser when Gemini request errors out
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-gem-key"}),
+            patch("reminders.gemini_service.requests.post", side_effect=__import__("requests").Timeout("timed out")),
+        ):
+            res_fb = self.client.post(
+                reverse("reminder_home"),
+                {"command": "I have a meeting tomorrow at 4 PM call me 10 minutes before", "input_method": "voice"},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(res_fb.status_code, 200)
+            self.assertEqual(res_fb.json()["ai_provider"], "local")
+            self.assertEqual(res_fb.json()["stage"], "idle")
+            self.assertTrue(Reminder.objects.filter(user=self.user, title="Meeting", advance_notice_minutes=10).exists())
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_direct_audio_upload_to_gemini_multimodal_endpoint(self, mock_n8n):
+        audio_url = reverse("voice_audio_command")
+
+        # Requires authentication
+        self.assertEqual(
+            self.client.post(audio_url, HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code,
+            401,
+        )
+
+        self.client.force_login(self.user)
+        html = self.client.get(reverse("reminder_home")).content.decode("utf-8")
+        self.assertIn("gemini-audio-button", html)
+        self.assertIn(audio_url, html)
+        self.assertNotIn("<style", html.lower())
+        self.assertNotIn("style=", html.lower())
+
+        # Missing audio -> 400
+        self.assertEqual(self.client.post(audio_url).status_code, 400)
+
+        # Missing GEMINI_API_KEY -> 503
+        audio_file = SimpleUploadedFile("voice.webm", b"WEBM_BYTES" * 40, content_type="audio/webm;codecs=opus")
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
+            res_no_key = self.client.post(audio_url, {"audio": audio_file})
+            self.assertEqual(res_no_key.status_code, 503)
+
+        # Configured GEMINI_API_KEY -> sends inlineData audio and auto-schedules
+        india_tz = ZoneInfo("Asia/Kolkata")
+        future_evt = (timezone.now().astimezone(india_tz) + timedelta(hours=3)).replace(
+            second=0, microsecond=0
+        )
+        gem_audio_payload = {
+            "transcript": "Meri client call hai 3 ghante baad 5 min pehle yaad dilana",
+            "intent": "schedule",
+            "title": "Client Call",
+            "event_datetime_iso": future_evt.isoformat(),
+            "advance_notice_minutes": 5,
+            "language": "hi",
+            "reply_message": "",
+        }
+        audio_file2 = SimpleUploadedFile("voice.webm", b"WEBM_BYTES" * 40, content_type="audio/webm;codecs=opus")
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-audio-key"}),
+            patch("reminders.gemini_service.requests.post", return_value=self._mock_gemini_response(gem_audio_payload)) as mock_post,
+        ):
+            res_ok = self.client.post(audio_url, {"audio": audio_file2, "voice_lang": "en-IN"})
+            self.assertEqual(res_ok.status_code, 200)
+            data = res_ok.json()
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["ai_provider"], "gemini")
+            self.assertEqual(data["transcript"], gem_audio_payload["transcript"])
+            self.assertEqual(data["stage"], "idle")
+
+            sent_parts = mock_post.call_args.kwargs["json"]["contents"][0]["parts"]
+            self.assertEqual(sent_parts[0]["inlineData"]["mimeType"], "audio/webm")
+            self.assertTrue(len(sent_parts[0]["inlineData"]["data"]) > 20)
+
+        rem = Reminder.objects.get(user=self.user, title="Client Call")
+        self.assertEqual(rem.language, "hi")
+        self.assertEqual(rem.input_method, "voice")
+        self.assertEqual(rem.status, "scheduled")
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_gemini_conversational_twilio_call_reply(self, mock_n8n):
+        now = timezone.now()
+        rem = Reminder.objects.create(
+            user=self.user,
+            title="Team Sync",
+            event_datetime=now + timedelta(hours=1),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(minutes=55),
+            input_method="voice",
+            language="hi",
+            status="scheduled",
+        )
+        tok = sign_reminder_id(rem.id)
+        target_dt = timezone.localtime(now + timedelta(hours=2), ZoneInfo("Asia/Kolkata")).replace(second=0, microsecond=0)
+        gem_call_reply = {
+            "action": "reschedule",
+            "reschedule_datetime_iso": target_dt.isoformat(),
+        }
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-call-key"}),
+            patch("reminders.gemini_service.requests.post", return_value=self._mock_gemini_response(gem_call_reply)),
+        ):
+            res = self.client.post(
+                f"{reverse('twilio_voice_reply', args=[rem.id])}?token={tok}",
+                {"SpeechResult": "abhi thoda vyast hoon do ghante mein baat karunga"},
+            )
+            self.assertEqual(res.status_code, 200)
+            xml = res.content.decode("utf-8")
+            self.assertIn('language="hi-IN"', xml)
+            self.assertIn("रीशेड्यूल", xml)
+            rem.refresh_from_db()
+            self.assertEqual(rem.status, "scheduled")
+            mock_n8n.assert_called_once()

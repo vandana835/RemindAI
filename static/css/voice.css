@@ -629,11 +629,15 @@ textarea:focus {
     display: none;
 }
 
-/* Action Buttons (Speak | Live Mic | Process Reminder) */
+/* Action Buttons (Speak | AI Audio | Live Mic | Process Reminder) */
 .action-bar {
     display: grid;
-    grid-template-columns: auto auto 1fr;
-    gap: 11px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.action-bar .btn-primary {
+    grid-column: 1 / -1;
 }
 
 .btn {
@@ -719,6 +723,45 @@ textarea:focus {
 
 .mic-bars span:nth-child(3) {
     animation-delay: 0.32s;
+}
+
+/* Direct Gemini Audio Recorder Button */
+.btn-ai-audio {
+    background: rgba(5, 150, 105, 0.11);
+    color: #065f46;
+    border-color: rgba(5, 150, 105, 0.28);
+}
+
+.ai-audio-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--emerald);
+    flex-shrink: 0;
+}
+
+.btn-ai-audio:hover:not(:disabled) {
+    background: rgba(5, 150, 105, 0.18);
+    border-color: rgba(5, 150, 105, 0.48);
+    color: #064e3b;
+    transform: translateY(-1px);
+}
+
+.btn-ai-audio.is-recording {
+    background: rgba(255, 241, 244, 0.94);
+    border-color: rgba(225, 29, 72, 0.55);
+    color: #9f1239;
+    box-shadow: 0 0 0 4px rgba(225, 29, 72, 0.14);
+}
+
+.btn-ai-audio.is-recording .ai-audio-dot {
+    background: var(--live);
+    animation: pulse-dot 1s infinite ease-in-out;
+}
+
+.btn-ai-audio:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 /* Continuous Live Mic Button */

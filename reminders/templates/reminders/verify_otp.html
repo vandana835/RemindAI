@@ -1,0 +1,109 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verify Email OTP — RemindAI</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'css/voice.css' %}">
+</head>
+
+<body>
+    <div class="bg-scene" aria-hidden="true">
+        <div class="bg-grid"></div>
+        <div class="bg-orb bg-orb-one"></div>
+        <div class="bg-orb bg-orb-two"></div>
+        <div class="bg-orb bg-orb-three"></div>
+        <div class="bg-rings">
+            <span class="ring ring-1"></span>
+            <span class="ring ring-2"></span>
+            <span class="ring ring-3"></span>
+        </div>
+    </div>
+
+    <main class="page-shell">
+        <section class="login-card" aria-label="Verify Email OTP">
+            <header class="app-header login-header">
+                <div class="brand-row">
+                    <div class="brand-mark" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <rect width="20" height="16" x="2" y="4" rx="2"/>
+                            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+                        </svg>
+                    </div>
+                    <div class="brand-text">
+                        <h1>Verify Email</h1>
+                        <p class="subtitle">
+                            Enter the 6-digit OTP sent to <strong>{{ masked_email }}</strong> (valid for {{ expiry_minutes }} minutes).
+                        </p>
+                    </div>
+                </div>
+            </header>
+
+            {% if info_message %}
+            <div class="login-info" role="status">
+                <p class="auth-msg-text">{{ info_message }}</p>
+            </div>
+            {% endif %}
+
+            {% if error_message %}
+            <div class="login-error" role="alert">
+                <p class="auth-msg-text">{{ error_message }}</p>
+            </div>
+            {% endif %}
+
+            {% if form.errors %}
+            <div class="login-error" role="alert">
+                {% for field in form %}
+                    {% for error in field.errors %}
+                    <p class="auth-msg-text">{{ error }}</p>
+                    {% endfor %}
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            <form method="POST" action="{% url 'verify_otp' %}" class="login-form">
+                {% csrf_token %}
+
+                <div class="login-field">
+                    <label for="id_otp" class="composer-label">6-Digit OTP</label>
+                    <input
+                        type="text"
+                        id="id_otp"
+                        name="otp"
+                        class="card-field-input login-input otp-input"
+                        inputmode="numeric"
+                        maxlength="6"
+                        pattern="[0-9]{6}"
+                        placeholder="000000"
+                        autocomplete="one-time-code"
+                        required
+                        autofocus
+                    >
+                </div>
+
+                <button type="submit" class="btn btn-primary login-submit-btn">
+                    <span>Verify &amp; Create Account</span>
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14"/>
+                        <path d="m12 5 7 7-7 7"/>
+                    </svg>
+                </button>
+            </form>
+
+            <div class="otp-actions-row">
+                <form method="POST" action="{% url 'resend_otp' %}" class="auth-logout-form">
+                    {% csrf_token %}
+                    <button type="submit" class="card-action-btn card-edit-btn">Resend OTP</button>
+                </form>
+                <a href="{% url 'register' %}" class="auth-switch-link">Use different email</a>
+            </div>
+        </section>
+    </main>
+</body>
+
+</html>

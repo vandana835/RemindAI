@@ -1,6 +1,6 @@
 
 from django.contrib import admin
-from .models import Reminder, UserProfile
+from .models import EmailVerificationOTP, Reminder, UserProfile
 
 
 @admin.register(Reminder)
@@ -30,3 +30,18 @@ class UserProfileAdmin(admin.ModelAdmin):
         'user',
         'phone_number',
     )
+
+
+@admin.register(EmailVerificationOTP)
+class EmailVerificationOTPAdmin(admin.ModelAdmin):
+    list_display = (
+        'username',
+        'email',
+        'attempts',
+        'is_used',
+        'expires_at',
+        'created_at',
+    )
+    list_filter = ('is_used', 'created_at')
+    search_fields = ('username', 'email')
+    exclude = ('password_hash', 'otp_hash')

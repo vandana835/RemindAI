@@ -1649,6 +1649,67 @@ textarea:focus {
     margin-top: 4px;
 }
 
+.auth-msg-text {
+    margin: 0;
+}
+
+.field-error {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: #fda4af;
+}
+
+.login-info {
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: var(--emerald-soft);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: #6ee7b7;
+    font-size: 0.85rem;
+    font-weight: 500;
+}
+
+.otp-input {
+    text-align: center;
+    font-size: 1.35rem;
+    font-weight: 700;
+    letter-spacing: 0.38em;
+}
+
+.auth-switch {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+}
+
+.auth-switch-link {
+    color: var(--cyan);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.auth-switch-link:hover {
+    text-decoration: underline;
+}
+
+.otp-actions-row {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
 /* Responsive */
 @media (max-width: 1020px) {
     .studio-layout {

@@ -39,14 +39,18 @@
                     </div>
                     <div class="brand-text">
                         <h1>RemindAI</h1>
-                        <p class="subtitle">Authenticated access only. Sign in to schedule &amp; receive reminder calls.</p>
+                        <p class="subtitle">Sign in to access your reminders &amp; scheduled Twilio calls.</p>
                     </div>
                 </div>
             </header>
 
             {% if form.errors %}
             <div class="login-error" role="alert">
-                Invalid username or password, or your account is inactive.
+                {% for error in form.non_field_errors %}
+                <p class="auth-msg-text">{{ error }}</p>
+                {% empty %}
+                <p class="auth-msg-text">Please enter valid login credentials.</p>
+                {% endfor %}
             </div>
             {% endif %}
 
@@ -55,13 +59,14 @@
                 <input type="hidden" name="next" value="{{ next }}">
 
                 <div class="login-field">
-                    <label for="id_username" class="composer-label">Username</label>
+                    <label for="id_identifier" class="composer-label">Username or Email</label>
                     <input
                         type="text"
-                        id="id_username"
-                        name="username"
+                        id="id_identifier"
+                        name="identifier"
                         class="card-field-input login-input"
-                        value="{{ form.username.value|default:'' }}"
+                        placeholder="username or you@example.com"
+                        value="{{ form.identifier.value|default:'' }}"
                         autocomplete="username"
                         required
                         autofocus
@@ -75,6 +80,7 @@
                         id="id_password"
                         name="password"
                         class="card-field-input login-input"
+                        placeholder="Enter your password"
                         autocomplete="current-password"
                         required
                     >
@@ -88,6 +94,11 @@
                     </svg>
                 </button>
             </form>
+
+            <div class="auth-switch">
+                <span>New user?</span>
+                <a href="{% url 'register' %}" class="auth-switch-link">Create account via Email OTP</a>
+            </div>
         </section>
     </main>
 </body>

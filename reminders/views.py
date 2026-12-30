@@ -7,9 +7,11 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth import login as auth_login, logout as auth_logout
-from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.models import User
 from django.contrib.auth.views import redirect_to_login
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -24,11 +26,20 @@ from .date_time_processor import (
     extract_call_reschedule_datetime,
     extract_event_datetime,
 )
-from .models import Reminder, UserProfile
+from .forms import EmailOrUsernameLoginForm, OTPVerifyForm, RegistrationForm
+from .models import EmailVerificationOTP, Reminder, UserProfile
 from .n8n_service import (
     get_user_phone_number,
     send_reminder_to_n8n,
     send_reminder_to_n8n_with_detail,
+)
+from .otp_service import (
+    MAX_OTP_ATTEMPTS,
+    OTP_EXPIRY_MINUTES,
+    RESEND_COOLDOWN_SECONDS,
+    generate_otp_code,
+    mask_email,
+    send_registration_otp_email,
 )
 from .reminder_service import save_reminder
 from .twilio_service import (
@@ -310,13 +321,36 @@ def authenticated_user_required(view_func):
     return _wrapped
 
 
+def _issue_registration_otp(username, email, password_hash):
+    """Invalidate previous pending OTPs for email, save a new one, and send OTP email."""
+    otp_code = generate_otp_code()
+    EmailVerificationOTP.objects.filter(
+        email__iexact=email, is_used=False
+    ).update(is_used=True)
+
+    pending = EmailVerificationOTP.objects.create(
+        email=email,
+        username=username,
+        password_hash=password_hash,
+        otp_hash=make_password(otp_code),
+        expires_at=timezone.now() + timedelta(minutes=OTP_EXPIRY_MINUTES),
+    )
+
+    sent, error_message = send_registration_otp_email(email, username, otp_code)
+    if not sent:
+        pending.is_used = True
+        pending.save(update_fields=["is_used"])
+        return None, error_message
+    return pending, ""
+
+
 @never_cache
 def login_view(request):
     if request.user.is_authenticated and request.user.is_active:
         return redirect("reminder_home")
 
     next_url = request.POST.get("next") or request.GET.get("next") or settings.LOGIN_REDIRECT_URL
-    form = AuthenticationForm(request, data=request.POST or None)
+    form = EmailOrUsernameLoginForm(request, data=request.POST or None)
 
     if request.method == "POST" and form.is_valid():
         user = form.get_user()
@@ -338,6 +372,146 @@ def login_view(request):
             "next": next_url,
         },
     )
+
+
+@never_cache
+def register_view(request):
+    if request.user.is_authenticated and request.user.is_active:
+        return redirect("reminder_home")
+
+    form = RegistrationForm(data=request.POST or None)
+    delivery_error = ""
+
+    if request.method == "POST" and form.is_valid():
+        username = form.cleaned_data["username"]
+        email = form.cleaned_data["email"]
+        password_hash = make_password(form.cleaned_data["password"])
+
+        pending, delivery_error = _issue_registration_otp(
+            username=username,
+            email=email,
+            password_hash=password_hash,
+        )
+        if pending:
+            request.session["pending_otp_id"] = pending.id
+            return redirect("verify_otp")
+
+    return render(
+        request,
+        "reminders/register.html",
+        {
+            "form": form,
+            "delivery_error": delivery_error,
+        },
+    )
+
+
+@never_cache
+def verify_otp_view(request):
+    if request.user.is_authenticated and request.user.is_active:
+        return redirect("reminder_home")
+
+    pending_id = request.session.get("pending_otp_id")
+    pending = (
+        EmailVerificationOTP.objects.filter(id=pending_id, is_used=False).first()
+        if pending_id
+        else None
+    )
+    if not pending:
+        return redirect("register")
+
+    form = OTPVerifyForm(data=request.POST or None)
+    error_message = ""
+    info_message = request.session.pop("otp_info_message", "")
+
+    if request.method == "POST" and form.is_valid():
+        now = timezone.now()
+        if pending.expires_at <= now:
+            error_message = "This OTP has expired. Please click Resend OTP to get a new code."
+        elif pending.attempts >= MAX_OTP_ATTEMPTS:
+            error_message = "Too many wrong OTP attempts. Please click Resend OTP to get a fresh code."
+        elif not check_password(form.cleaned_data["otp"], pending.otp_hash):
+            pending.attempts += 1
+            pending.save(update_fields=["attempts"])
+            remaining = MAX_OTP_ATTEMPTS - pending.attempts
+            if remaining > 0:
+                error_message = f"Invalid OTP code. {remaining} attempts remaining."
+            else:
+                error_message = "Too many wrong OTP attempts. Please request a new OTP."
+        else:
+            with transaction.atomic():
+                if User.objects.filter(
+                    Q(username__iexact=pending.username) | Q(email__iexact=pending.email)
+                ).exists():
+                    pending.is_used = True
+                    pending.save(update_fields=["is_used"])
+                    request.session.pop("pending_otp_id", None)
+                    error_message = "This username or email was just registered. Please sign in."
+                else:
+                    user = User(
+                        username=pending.username,
+                        email=pending.email,
+                        password=pending.password_hash,
+                        is_active=True,
+                    )
+                    user.save()
+                    pending.is_used = True
+                    pending.save(update_fields=["is_used"])
+                    request.session.pop("pending_otp_id", None)
+                    auth_login(
+                        request,
+                        user,
+                        backend="django.contrib.auth.backends.ModelBackend",
+                    )
+                    return redirect("reminder_home")
+
+    return render(
+        request,
+        "reminders/verify_otp.html",
+        {
+            "form": form,
+            "masked_email": mask_email(pending.email),
+            "expiry_minutes": OTP_EXPIRY_MINUTES,
+            "error_message": error_message,
+            "info_message": info_message,
+        },
+    )
+
+
+@never_cache
+@require_POST
+def resend_otp_view(request):
+    pending_id = request.session.get("pending_otp_id")
+    pending = (
+        EmailVerificationOTP.objects.filter(id=pending_id).order_by("-id").first()
+        if pending_id
+        else None
+    )
+    if not pending or (pending.is_used and User.objects.filter(email__iexact=pending.email).exists()):
+        return redirect("register")
+
+    elapsed = (timezone.now() - pending.created_at).total_seconds()
+    if elapsed < RESEND_COOLDOWN_SECONDS:
+        wait_sec = max(1, int(RESEND_COOLDOWN_SECONDS - elapsed))
+        request.session["otp_info_message"] = (
+            f"Please wait {wait_sec}s before requesting another OTP."
+        )
+        return redirect("verify_otp")
+
+    new_pending, err = _issue_registration_otp(
+        username=pending.username,
+        email=pending.email,
+        password_hash=pending.password_hash,
+    )
+    if new_pending:
+        request.session["pending_otp_id"] = new_pending.id
+        request.session["otp_info_message"] = (
+            f"A fresh 6-digit OTP has been sent to {mask_email(pending.email)}."
+        )
+    else:
+        request.session["otp_info_message"] = err
+
+    return redirect("verify_otp")
 
 
 @require_POST

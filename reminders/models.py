@@ -70,3 +70,17 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return self.user.username
+
+
+class EmailVerificationOTP(models.Model):
+    email = models.EmailField(db_index=True)
+    username = models.CharField(max_length=150)
+    password_hash = models.CharField(max_length=255)
+    otp_hash = models.CharField(max_length=255)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    is_used = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.username} <{self.email}>"

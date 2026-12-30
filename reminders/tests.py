@@ -1,17 +1,19 @@
 from datetime import timedelta
 import json
 from pathlib import Path
+import re
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from .command_processor import extract_advance_notice
 from .date_time_processor import extract_event_datetime
-from .models import Reminder, UserProfile
+from .models import EmailVerificationOTP, Reminder, UserProfile
 from .n8n_service import send_reminder_to_n8n, send_reminder_to_n8n_with_detail
 from .twilio_service import sign_reminder_id
 from .views import extract_title
@@ -562,13 +564,18 @@ class TwilioAndN8nIntegrationTests(TestCase):
 class AuthenticationAndAccessTests(TestCase):
     def setUp(self):
         self.active_user = User.objects.create_user(
-            username="alice", password="strong-password-123"
+            username="alice",
+            email="alice@example.com",
+            password="strong-password-123",
         )
         UserProfile.objects.create(
             user=self.active_user, phone_number="+919876500001"
         )
         self.inactive_user = User.objects.create_user(
-            username="disabled", password="strong-password-123", is_active=False
+            username="disabled",
+            email="disabled@example.com",
+            password="strong-password-123",
+            is_active=False,
         )
         UserProfile.objects.create(
             user=self.inactive_user, phone_number="+919876500002"
@@ -635,7 +642,7 @@ class AuthenticationAndAccessTests(TestCase):
     def test_inactive_user_cannot_login_or_trigger_calls(self):
         res_login = self.client.post(
             reverse("login"),
-            {"username": "disabled", "password": "strong-password-123"},
+            {"identifier": "disabled@example.com", "password": "strong-password-123"},
         )
         self.assertEqual(res_login.status_code, 200)
         self.assertNotIn("_auth_user_id", self.client.session)
@@ -676,7 +683,7 @@ class AuthenticationAndAccessTests(TestCase):
 
         res_login = self.client.post(
             reverse("login"),
-            {"username": "alice", "password": "strong-password-123"},
+            {"identifier": "alice@example.com", "password": "strong-password-123"},
         )
         self.assertRedirects(res_login, reverse("reminder_home"))
 
@@ -684,8 +691,142 @@ class AuthenticationAndAccessTests(TestCase):
         self.assertEqual(res_home.status_code, 200)
         home_html = res_home.content.decode("utf-8")
         self.assertIn("alice", home_html)
+        self.assertIn("Active Call", home_html)
         self.assertIn("Logout", home_html)
 
         res_logout = self.client.post(reverse("logout"))
         self.assertRedirects(res_logout, reverse("login"))
         self.assertEqual(self.client.get(reverse("reminder_home")).status_code, 302)
+
+
+class EmailOTPRegistrationTests(TestCase):
+    def setUp(self):
+        self.existing_user = User.objects.create_user(
+            username="existing",
+            email="olduser@example.com",
+            password="ExistingUserPass!23",
+        )
+        now = timezone.now()
+        Reminder.objects.create(
+            user=self.existing_user,
+            title="Old Saved Meeting",
+            event_datetime=now + timedelta(hours=3),
+            advance_notice_minutes=5,
+            reminder_datetime=now + timedelta(hours=2, minutes=55),
+            input_method="text",
+            status="scheduled",
+        )
+
+    def test_register_requires_email_otp_before_creating_user_and_preserves_old_users(self):
+        res_page = self.client.get(reverse("register"))
+        self.assertEqual(res_page.status_code, 200)
+        reg_html = res_page.content.decode("utf-8")
+        self.assertNotIn("<style", reg_html.lower())
+        self.assertNotIn("style=", reg_html.lower())
+
+        # Submitting registration sends 6-digit OTP but does NOT create User yet
+        res_reg = self.client.post(
+            reverse("register"),
+            {
+                "username": "newmember",
+                "email": "newmember@example.com",
+                "password": "VelvetSky!9482",
+                "confirm_password": "VelvetSky!9482",
+            },
+        )
+        self.assertRedirects(res_reg, reverse("verify_otp"))
+        self.assertFalse(User.objects.filter(username="newmember").exists())
+        self.assertEqual(EmailVerificationOTP.objects.filter(email="newmember@example.com", is_used=False).count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        match = re.search(r"\b(\d{6})\b", mail.outbox[0].body)
+        self.assertIsNotNone(match)
+        real_otp = match.group(1)
+
+        res_otp_page = self.client.get(reverse("verify_otp"))
+        otp_html = res_otp_page.content.decode("utf-8")
+        self.assertEqual(res_otp_page.status_code, 200)
+        self.assertIn("ne***@example.com", otp_html)
+        self.assertNotIn("<style", otp_html.lower())
+        self.assertNotIn("style=", otp_html.lower())
+
+        # Wrong OTP leaves user uncreated
+        wrong_otp = "000000" if real_otp != "000000" else "999999"
+        res_bad = self.client.post(reverse("verify_otp"), {"otp": wrong_otp})
+        self.assertEqual(res_bad.status_code, 200)
+        self.assertIn("4 attempts remaining", res_bad.content.decode("utf-8"))
+        self.assertFalse(User.objects.filter(username="newmember").exists())
+
+        # Valid OTP creates new user in DB, logs in, and shows fresh empty reminders
+        res_ok = self.client.post(reverse("verify_otp"), {"otp": real_otp})
+        self.assertRedirects(res_ok, reverse("reminder_home"))
+        new_user = User.objects.get(username="newmember")
+        self.assertEqual(new_user.email, "newmember@example.com")
+        self.assertTrue(new_user.is_active)
+
+        home_new_html = self.client.get(reverse("reminder_home")).content.decode("utf-8")
+        self.assertIn("No upcoming events", home_new_html)
+        self.assertNotIn("Old Saved Meeting", home_new_html)
+
+        # Logout and log in as old user -> old user's saved reminder is preserved
+        self.client.post(reverse("logout"))
+        res_old_login = self.client.post(
+            reverse("login"),
+            {"identifier": "olduser@example.com", "password": "ExistingUserPass!23"},
+        )
+        self.assertRedirects(res_old_login, reverse("reminder_home"))
+        home_old_html = self.client.get(reverse("reminder_home")).content.decode("utf-8")
+        self.assertIn("Old Saved Meeting", home_old_html)
+
+    def test_duplicate_email_expired_otp_and_unconfigured_prod_email_guard(self):
+        # Duplicate email rejected cleanly
+        res_dup = self.client.post(
+            reverse("register"),
+            {
+                "username": "someoneelse",
+                "email": "OLDUSER@example.com",
+                "password": "AnotherStrongPass!23",
+                "confirm_password": "AnotherStrongPass!23",
+            },
+        )
+        self.assertEqual(res_dup.status_code, 200)
+        self.assertIn("already exists", res_dup.content.decode("utf-8"))
+        self.assertFalse(User.objects.filter(username="someoneelse").exists())
+
+        # Expired OTP cannot create user
+        mail.outbox.clear()
+        self.client.post(
+            reverse("register"),
+            {
+                "username": "expireduser",
+                "email": "expired@example.com",
+                "password": "ExpiredPass!23",
+                "confirm_password": "ExpiredPass!23",
+            },
+        )
+        real_otp = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+        EmailVerificationOTP.objects.filter(email="expired@example.com").update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+        res_exp = self.client.post(reverse("verify_otp"), {"otp": real_otp})
+        self.assertEqual(res_exp.status_code, 200)
+        self.assertIn("expired", res_exp.content.decode("utf-8").lower())
+        self.assertFalse(User.objects.filter(username="expireduser").exists())
+
+        # Resend cooldown & unconfigured production console backend guard
+        with override_settings(
+            DEBUG=False,
+            EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
+        ):
+            with patch.dict("os.environ", {"RESEND_API_KEY": ""}):
+                res_prod = self.client.post(
+                    reverse("register"),
+                    {
+                        "username": "noconfig",
+                        "email": "noconfig@example.com",
+                        "password": "StrongPass!234",
+                        "confirm_password": "StrongPass!234",
+                    },
+                )
+                self.assertEqual(res_prod.status_code, 200)
+                self.assertIn("Email OTP delivery is not configured", res_prod.content.decode("utf-8"))
+                self.assertFalse(User.objects.filter(username="noconfig").exists())

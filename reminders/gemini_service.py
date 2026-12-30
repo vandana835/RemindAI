@@ -25,7 +25,7 @@ REMINDER_RESPONSE_SCHEMA = {
         },
         "intent": {
             "type": "STRING",
-            "description": "One of: schedule, ask_datetime, ask_notice, confirm, cancel.",
+            "description": "One of: greeting, schedule, ask_datetime, ask_notice, confirm, cancel.",
         },
         "title": {
             "type": "STRING",
@@ -172,6 +172,7 @@ def parse_reminder_input_with_gemini(
     audio_mime="audio/webm",
     pending_state=None,
     preferred_voice_lang="",
+    input_method="text",
     timeout=15,
 ):
     """
@@ -181,33 +182,35 @@ def parse_reminder_input_with_gemini(
     india_tz = ZoneInfo("Asia/Kolkata")
     now_local = timezone.now().astimezone(india_tz)
     pending_json = json.dumps(pending_state or {}, ensure_ascii=False)
+    is_voice = input_method == "voice" or bool(audio_bytes)
 
     instruction = (
-        "You are RemindAI's bilingual Hindi/Hinglish and English reminder scheduling assistant.\n"
+        "You are RemindAI's friendly, bilingual Hindi/Hinglish and English voice assistant.\n"
         f"Current local date & time (Asia/Kolkata, +05:30): {now_local.isoformat()} "
         f"({now_local.strftime('%A, %d %B %Y, %I:%M %p')}).\n"
         f"Current conversation pending state: {pending_json}\n"
-        f"Browser mic preference hint: {preferred_voice_lang or 'auto'}.\n\n"
+        f"Input channel: {'voice' if is_voice else 'text'} | Browser mic preference hint: {preferred_voice_lang or 'auto'}.\n\n"
         "Instructions:\n"
-        "1. Understand natural English, Roman Hinglish (e.g. 'Meri meeting hai 4 bje so tum 2 min pehle call krna', "
+        "1. Understand natural English, Roman Hinglish (e.g. 'Mere 8 baje ka event hai reminder fix karo', 'Meri meeting hai 4 bje so tum 2 min pehle call krna', "
         "'aadha ghanta pehle', 'kal subah 10 baje', '5 min baad'), or Devanagari Hindi speech/text.\n"
         "2. Determine `intent`:\n"
+        "   - 'greeting' if the user greets you or initiates conversation ('hi', 'hello', 'hey', 'hi gemini', 'good morning', 'namaste', 'kya haal', 'how can you help') WITHOUT giving a reminder/event yet. In that case, set event_datetime_iso='', advance_notice_minutes=-1, and set reply_message to: \"Hi! How can I help you? Tell me your event, date, and time to fix a reminder.\" (or polite Hindi \"नमस्ते! मैं आपकी कैसे मदद कर सकती हूँ? अपना इवेंट, तारीख और समय बताइए।\" if spoken in Hindi Devanagari/namaste).\n"
         "   - 'confirm' if pending_state has a reminder awaiting confirmation and user agreed (yes/haan/ok/confirm).\n"
         "   - 'cancel' if pending_state exists and user wants to cancel/stop/nahi.\n"
-        "   - 'ask_datetime' if event date/time cannot be determined yet.\n"
-        "   - 'ask_notice' if event date/time is known (or from pending_state) AND the user has NOT yet specified "
-        "how many minutes before to call (and it is NOT a direct relative command like 'remind me in 5 minutes' or '5 min baad call karna').\n"
-        "   - 'schedule' when BOTH event_datetime_iso and advance_notice_minutes are known.\n"
+        "   - 'ask_datetime' if user wants a reminder but no date/time can be determined yet.\n"
+        "   - 'schedule' when event_datetime_iso is known AND either (a) advance_notice_minutes is mentioned, OR (b) it is a direct relative command ('in 5 minutes', '5 min baad'), OR (c) Input channel is 'voice' or the user explicitly commands to fix/set/schedule a reminder ('reminder fix karo', 'fix reminder', 'set reminder', 'schedule karo', 'laga do') — in case (b) or (c) with no earlier notice stated, set advance_notice_minutes=0 (call at event time).\n"
+        "   - 'ask_notice' ONLY when Input channel is 'text' and the user passively mentions an event/time without specifying advance notice and without an explicit 'fix/set/schedule reminder' command.\n"
         "3. Rules for `advance_notice_minutes`:\n"
-        "   - Direct relative requests like 'Remind me in 5 minutes' or '5 min baad call karna' -> event_datetime_iso = now + 5m, advance_notice_minutes = 0.\n"
+        "   - Direct relative requests ('Remind me in 5 minutes', '5 min baad call karna') -> event_datetime_iso = now + 5m, advance_notice_minutes = 0.\n"
         "   - Phrases like '2 min pehle', '30 minutes before', 'aadha ghanta pehle', 'at event time' -> extract exact minutes (0, 2, 30, 60, etc.).\n"
-        "   - If unknown/not mentioned yet -> return -1.\n"
+        "   - Voice or explicit 'reminder fix/set/schedule' commands without earlier notice -> return 0 (at event time).\n"
+        "   - Otherwise unknown -> return -1.\n"
         "4. Rules for `event_datetime_iso`:\n"
-        "   - Always return full ISO-8601 with +05:30 offset. For bare Indian clock times without AM/PM (like '4 baje' when it is afternoon), pick the next natural upcoming occurrence.\n"
+        "   - Always return full ISO-8601 with +05:30 offset. For bare Indian clock times without AM/PM (like '4 baje' or '8 baje'), pick the next natural upcoming occurrence in Asia/Kolkata.\n"
         "   - If `pending_state` already has `event_datetime` and the user is answering the advance-notice question, carry forward `event_datetime` and `title`.\n"
         "5. Rules for `language`:\n"
-        "   - Return 'hi' if the user spoke/wrote in Hindi or Hinglish (or mixed Hindi+English like 'meri meeting hai 4 bje'), otherwise 'en'.\n"
-        "6. Keep `title` short and clear (e.g. 'Meeting', 'Dentist Appointment', 'Call Mom', 'Reminder').\n"
+        "   - Return 'hi' ONLY if the user clearly used Hindi/Hinglish/Devanagari (e.g. 'meri', 'baje', 'kal', 'karo', 'namaste'); for plain English greetings like 'hi' or 'hello', keep 'en'.\n"
+        "6. Keep `title` short and clear (e.g. 'Meeting', 'Important Event', 'Dentist Appointment', 'Call Mom', 'Reminder').\n"
     )
 
     parts = []
@@ -241,7 +244,7 @@ def parse_reminder_input_with_gemini(
 
     transcript = str(raw.get("transcript") or command_text or "").strip()
     intent = str(raw.get("intent") or "").strip().lower()
-    if intent not in {"schedule", "ask_datetime", "ask_notice", "confirm", "cancel"}:
+    if intent not in {"greeting", "schedule", "ask_datetime", "ask_notice", "confirm", "cancel"}:
         intent = "ask_datetime"
 
     raw_notice = raw.get("advance_notice_minutes")

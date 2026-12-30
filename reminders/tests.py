@@ -1220,3 +1220,105 @@ class GeminiIntelligenceTests(TestCase):
             rem.refresh_from_db()
             self.assertEqual(rem.status, "scheduled")
             mock_n8n.assert_called_once()
+
+    @patch("reminders.views.send_reminder_to_n8n_with_detail", return_value=(True, "Call scheduled via n8n!"))
+    def test_hands_free_greeting_and_direct_fix_command_without_notice(self, mock_n8n):
+        self.client.force_login(self.user)
+        home_url = reverse("reminder_home")
+        audio_url = reverse("voice_audio_command")
+
+        html = self.client.get(home_url).content.decode("utf-8")
+        self.assertIn("voice-reply-toggle", html)
+        self.assertNotIn("<style", html.lower())
+        self.assertNotIn("style=", html.lower())
+
+        # 1. Saying 'Hi' returns conversational greeting via Gemini
+        greet_payload = {
+            "transcript": "Hi",
+            "intent": "greeting",
+            "title": "Reminder",
+            "event_datetime_iso": "",
+            "advance_notice_minutes": -1,
+            "language": "en",
+            "reply_message": "Hi! How can I help you? Tell me your event, date, and time to fix a reminder.",
+        }
+        audio_hi = SimpleUploadedFile("hi.webm", b"WEBM_HI" * 30, content_type="audio/webm")
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-conv-key"}),
+            patch("reminders.gemini_service.requests.post", return_value=self._mock_gemini_response(greet_payload)),
+        ):
+            res_greet = self.client.post(audio_url, {"audio": audio_hi, "voice_lang": "en-IN"})
+            self.assertEqual(res_greet.status_code, 200)
+            data_greet = res_greet.json()
+            self.assertTrue(data_greet["ok"])
+            self.assertEqual(data_greet["intent"], "greeting")
+            self.assertEqual(data_greet["stage"], "idle")
+            self.assertFalse(data_greet["scheduled"])
+            self.assertIn("Hi! How can I help you?", data_greet["response"])
+            self.assertIn("Hi! How can I help you?", data_greet["tts_text"])
+
+        # 2. Next turn: voice command with event + datetime and NO before-offset (-1 from Gemini) auto-schedules immediately
+        india_tz = ZoneInfo("Asia/Kolkata")
+        future_evt = (timezone.now().astimezone(india_tz) + timedelta(days=1)).replace(
+            hour=20, minute=0, second=0, microsecond=0
+        )
+        fix_payload = {
+            "transcript": "Kal 8 baje important event hai reminder fix karo",
+            "intent": "ask_notice",
+            "title": "Important Event",
+            "event_datetime_iso": future_evt.isoformat(),
+            "advance_notice_minutes": -1,
+            "language": "hi",
+            "reply_message": "Kitni der pehle call karoon?",
+        }
+        audio_cmd = SimpleUploadedFile("cmd.webm", b"WEBM_CMD" * 30, content_type="audio/webm")
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test-conv-key"}),
+            patch("reminders.gemini_service.requests.post", return_value=self._mock_gemini_response(fix_payload)),
+        ):
+            res_cmd = self.client.post(audio_url, {"audio": audio_cmd, "voice_lang": "en-IN"})
+            self.assertEqual(res_cmd.status_code, 200)
+            data_cmd = res_cmd.json()
+            self.assertTrue(data_cmd["ok"])
+            self.assertEqual(data_cmd["intent"], "schedule")
+            self.assertEqual(data_cmd["stage"], "idle")
+            self.assertTrue(data_cmd["scheduled"])
+            self.assertEqual(data_cmd["quick_options"], [])
+            self.assertIn("schedule ho gaya hai", data_cmd["response"])
+            self.assertIn("Done! Reminder fixed for Important Event", data_cmd["tts_text"])
+
+        rem_gem = Reminder.objects.get(user=self.user, title="Important Event")
+        self.assertEqual(rem_gem.advance_notice_minutes, 0)
+        self.assertEqual(rem_gem.language, "hi")
+        self.assertEqual(rem_gem.status, "scheduled")
+
+        # 3. Deterministic fallback also greets on 'Hi' and auto-schedules 'Mere kal 9 baje ka event hai reminder fix karo'
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
+            fb_hi = self.client.post(
+                home_url,
+                {"command": "Hi", "input_method": "voice", "voice_lang": "hi-IN"},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(fb_hi.status_code, 200)
+            fb_hi_json = fb_hi.json()
+            self.assertEqual(fb_hi_json["intent"], "greeting")
+            self.assertIn("Hi! How can I help you?", fb_hi_json["response"])
+
+            fb_fix = self.client.post(
+                home_url,
+                {
+                    "command": "Mere kal 9 baje ka event hai reminder fix karo",
+                    "input_method": "voice",
+                    "voice_lang": "en-IN",
+                },
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(fb_fix.status_code, 200)
+            fb_fix_json = fb_fix.json()
+            self.assertEqual(fb_fix_json["stage"], "idle")
+            self.assertTrue(fb_fix_json["scheduled"])
+
+        rem_fb = Reminder.objects.get(user=self.user, title="Event")
+        self.assertEqual(rem_fb.advance_notice_minutes, 0)
+        self.assertEqual(rem_fb.language, "hi")
+        self.assertEqual(rem_fb.status, "scheduled")

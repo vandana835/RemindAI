@@ -61,15 +61,15 @@
                 <ol class="workflow-steps" aria-label="How RemindAI works">
                     <li class="step-item">
                         <span class="step-num">1</span>
-                        <span class="step-label">Speak in Hindi or English</span>
+                        <span class="step-label">Say Hi or speak event &amp; time</span>
                     </li>
                     <li class="step-item">
                         <span class="step-num">2</span>
-                        <span class="step-label">AI auto-schedules call</span>
+                        <span class="step-label">Gemini replies &amp; fixes schedule</span>
                     </li>
                     <li class="step-item">
                         <span class="step-num">3</span>
-                        <span class="step-label">Call arrives in same language</span>
+                        <span class="step-label">Hands-free call at event time</span>
                     </li>
                 </ol>
             </header>
@@ -94,6 +94,13 @@
                                     <span class="toggle-thumb"></span>
                                 </span>
                                 <span class="toggle-label">Auto-Proceed</span>
+                            </label>
+                            <label class="toggle-switch" for="voice-reply-toggle" title="Speak Gemini replies out loud automatically">
+                                <input type="checkbox" id="voice-reply-toggle">
+                                <span class="toggle-track" aria-hidden="true">
+                                    <span class="toggle-thumb"></span>
+                                </span>
+                                <span class="toggle-label">Voice Reply</span>
                             </label>
                             <span class="input-mode-hint" id="mode-indicator">Voice or Text</span>
                         </div>
@@ -128,7 +135,7 @@
                         <span id="mic-button-label">Speak</span>
                     </button>
 
-                    <button type="button" id="gemini-audio-button" class="btn btn-ai-audio" data-audio-url="{% url 'voice_audio_command' %}" aria-pressed="false" title="Record voice directly and send audio to Gemini AI">
+                    <button type="button" id="gemini-audio-button" class="btn btn-ai-audio" data-audio-url="{% url 'voice_audio_command' %}" aria-pressed="false" title="Talk hands-free with Gemini AI (auto-detects speech &amp; replies out loud)">
                         <span class="ai-audio-dot" aria-hidden="true"></span>
                         <svg class="btn-icon ai-audio-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
@@ -185,10 +192,10 @@
             <footer class="examples-footer" aria-label="Example voice commands">
                 <span class="examples-title">Try saying or clicking</span>
                 <div class="example-chips">
-                    <button type="button" class="example-chip" data-example="Meri meeting hai 5 baje so tum 2 min pehle call karna">&ldquo;Meri meeting hai 5 baje so tum 2 min pehle call karna&rdquo;</button>
+                    <button type="button" class="example-chip" data-example="Hi">&ldquo;Hi&rdquo;</button>
+                    <button type="button" class="example-chip" data-example="Mere 8 baje important meeting hai reminder fix karo">&ldquo;Mere 8 baje important meeting hai reminder fix karo&rdquo;</button>
                     <button type="button" class="example-chip" data-example="Kal subah 10 baje interview hai aadha ghanta pehle call krna">&ldquo;Kal subah 10 baje interview hai aadha ghanta pehle&rdquo;</button>
                     <button type="button" class="example-chip" data-example="I have a team meeting tomorrow at 10 AM call me 30 min before">&ldquo;Team meeting at 10 AM, 30 min before&rdquo;</button>
-                    <button type="button" class="example-chip" data-example="5 min baad call karna">&ldquo;5 min baad call karna&rdquo;</button>
                 </div>
             </footer>
 

@@ -95,6 +95,26 @@ EVENT_NOUN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+GREETING_PATTERN = re.compile(
+    r"^\s*(?:hi+|hey+|hello+|hii+|namaste|namaskar|hola|good\s+(?:morning|afternoon|evening)|"
+    r"how\s+are\s+you|how\s+can\s+you\s+help|who\s+are\s+you|what\s+can\s+you\s+do|"
+    r"नमस्ते|नमस्कार|हैलो|हेलो)"
+    r"(?:\s+(?:gemini|ai|assistant|remindai|there|friend|bro|mam|sir|ji))?[\s,!.\-?]*$",
+    re.IGNORECASE,
+)
+
+HINDI_GREETING_PATTERN = re.compile(
+    r"(?:\b(?:namaste|namaskar|kaise|kaisi|kya\s+haal|ji)\b|[\u0900-\u097F])",
+    re.IGNORECASE,
+)
+
+EXPLICIT_FIX_COMMAND_PATTERN = re.compile(
+    r"(?:\b(?:fix|set|schedule|create|add|book)\s+(?:a\s+|my\s+)?(?:reminder|call|event|alarm)\b"
+    r"|\b(?:reminder|call|event|meeting)\s+(?:fix|set|schedule|laga(?:o|na)?|lga|rakh(?:o|na)?)\b"
+    r"|\b(?:call\s+karna|yaad\s+dila(?:na|o)?|yad\s+dila(?:na|o)?)\b)",
+    re.IGNORECASE,
+)
+
 RELATIVE_OFFSET_PATTERN = re.compile(
     r"(?:\b(?:in|after)\s+(?:\d+(?:\.\d+)?|one|two|three|four|five|ten|fifteen|twenty|thirty|half(?:\s+an?)?)\s*(?:minutes?|mins?|mints?|hours?|hrs?)\b"
     r"|\b(?:\d+(?:\.\d+)?)\s*(?:minutes?|mins?|mints?|hours?|hrs?)\s+(?:later|from\s+now|baad)\b)",
@@ -106,14 +126,45 @@ def _normalize_answer(command):
     return re.sub(r"[^\w\s]", "", command.lower()).strip()
 
 
+TIME_FILLER_TITLE_WORDS = {
+    "kal",
+    "aaj",
+    "parso",
+    "today",
+    "tomorrow",
+    "tonight",
+    "subah",
+    "savere",
+    "dopahar",
+    "dopaher",
+    "shaam",
+    "sham",
+    "raat",
+    "rat",
+    "morning",
+    "afternoon",
+    "evening",
+    "night",
+    "ka",
+    "ki",
+    "ke",
+    "ko",
+    "mera",
+    "meri",
+    "mere",
+}
+
+
 def extract_title(command):
     text = normalize_hindi_script(command)
+    text = re.sub(r"\bkro\b", "karo", text, flags=re.IGNORECASE)
     patterns = [
         r"\b(?:have|got)\s+(?:(?:an?|my|the)\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|for|\d)\b|[,.]|$)",
         r"\bmy\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:is|on|at|in|after|tomorrow|today|tonight|before|\d)\b|[,.]|$)",
         r"\b(?:meri|mera|mere)\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:hai|h|on|at|in|after|tomorrow|today|tonight|kal|parso|aaj|subah|shaam|raat|ko|me|par|pe|before|pehle|pahle|\d)\b|[,.]|$)",
         r"\bremind\s+me\s+(?:to|about|for)\s+([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|\d)\b|[,.]|$)",
-        r"\b(?:baje|bje|am|pm)\s+(?:ko\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)\s+hai(?:\s|[,.]|$)",
+        r"\b(?:fix|set|schedule)\s+(?:a\s+)?reminder\s+(?:about|for)\s+(?:(?:my|a|an|the)\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)(?=\s+(?:tomorrow|today|tonight|on|at|in|after|next|before|\d)\b|[,.]|$)",
+        r"\b(?:baje|bje|am|pm)\s+(?:(?:ko|ka|ki|ke)\s+)?(?:(?:ek|my)\s+)?([a-zA-Z][a-zA-Z0-9\s-]*?)\s+hai(?:\s|[,.]|$)",
     ]
 
     for pattern in patterns:
@@ -122,7 +173,8 @@ def extract_title(command):
             cleaned = re.sub(
                 r"^to\s+", "", match.group(1).strip(), flags=re.IGNORECASE
             ).strip()
-            if cleaned:
+            tokens = [tok.lower() for tok in cleaned.split()]
+            if cleaned and not all(tok in TIME_FILLER_TITLE_WORDS for tok in tokens):
                 return cleaned.title()
 
     return "Reminder"
@@ -620,6 +672,33 @@ def _is_trivial_reply(command, pending_event, pending_reminder):
     return False
 
 
+def _build_tts_payload(language, intent, scheduled_reminder, reply_text=""):
+    """Return spoken TTS strings (English/universal + optional Devanagari Hindi) without altering display text."""
+    if intent == "greeting":
+        if language == "hi":
+            return (
+                "Hi! How can I help you? Tell me your event, date, and time to fix a reminder.",
+                reply_text or "नमस्ते! मैं आपकी कैसे मदद कर सकती हूँ? अपना इवेंट, तारीख और समय बताइए।",
+            )
+        clean_en = reply_text or "Hi! How can I help you? Tell me your event, date, and time to fix a reminder."
+        return clean_en, clean_en
+
+    if scheduled_reminder:
+        india_tz = ZoneInfo("Asia/Kolkata")
+        rem_dt = timezone.localtime(scheduled_reminder.reminder_datetime, india_tz)
+        rem_time = rem_dt.strftime("%I:%M %p").lstrip("0")
+        rem_date = rem_dt.strftime("%d %B")
+        if getattr(scheduled_reminder, "status", "") == "scheduled":
+            tts_en = f"Done! Reminder fixed for {scheduled_reminder.title}. I will call you on {rem_date} at {rem_time}."
+            tts_hi = f"आपका रिमाइंडर फिक्स हो गया है! {scheduled_reminder.title} के लिए {rem_date} को {rem_time} पर कॉल आएगी।"
+        else:
+            tts_en = f"Reminder saved for {scheduled_reminder.title} at {rem_time}."
+            tts_hi = f"{scheduled_reminder.title} का रिमाइंडर {rem_time} के लिए सेव हो गया है।"
+        return tts_en, tts_hi
+
+    return reply_text, reply_text
+
+
 def _apply_resolved_intent(
     request,
     intent,
@@ -629,14 +708,31 @@ def _apply_resolved_intent(
     input_method,
     language,
     custom_reply="",
+    command_text="",
 ):
     pending_event = request.session.get("pending_event")
     pending_reminder = request.session.get("pending_reminder")
 
+    if intent == "greeting":
+        request.session.pop("pending_event", None)
+        request.session.pop("pending_reminder", None)
+        is_hi_greeting = bool(
+            language == "hi"
+            and (
+                HINDI_GREETING_PATTERN.search(command_text or "")
+                or re.search(r"[\u0900-\u097F]", custom_reply or "")
+            )
+        )
+        if is_hi_greeting:
+            msg = custom_reply or "नमस्ते! मैं आपकी कैसे मदद कर सकती हूँ? अपना इवेंट, तारीख और समय बताइए।"
+            return msg, "greeting", None, "hi"
+        msg = custom_reply or "Hi! How can I help you? Tell me your event, date, and time to fix a reminder."
+        return msg, "greeting", None, "en"
+
     if pending_reminder and intent == "confirm":
         effective_method = "voice" if input_method == "voice" else pending_reminder.get("input_method", input_method)
         reminder_lang = pending_reminder.get("language") or language
-        _, reply = _finalize_and_schedule_reminder(
+        reminder, reply = _finalize_and_schedule_reminder(
             user=request.user,
             title=pending_reminder.get("title", "Reminder"),
             event_datetime=datetime.fromisoformat(pending_reminder["event_datetime"]),
@@ -645,14 +741,14 @@ def _apply_resolved_intent(
             language=reminder_lang,
         )
         request.session.pop("pending_reminder", None)
-        return reply
+        return reply, "schedule", reminder, reminder_lang
 
     if intent == "cancel" and (pending_reminder or pending_event):
         if pending_reminder:
             request.session.pop("pending_reminder", None)
-            return "Your reminder has been cancelled. Nothing was saved."
+            return "Your reminder has been cancelled. Nothing was saved.", "cancel", None, "en"
         request.session.pop("pending_event", None)
-        return "Reminder setup cancelled. Tell me your new reminder anytime."
+        return "Reminder setup cancelled. Tell me your new reminder anytime.", "cancel", None, "en"
 
     # Carry over pending_event details if user answered follow-up notice
     if pending_event and isinstance(pending_event, dict):
@@ -664,35 +760,44 @@ def _apply_resolved_intent(
 
     if not event_datetime:
         if custom_reply and intent == "ask_datetime":
-            return custom_reply
-        return (
+            return custom_reply, "ask_datetime", None, language
+        msg = (
             "Kripya event ki date aur time bhi batayein (jaise 'kal 4 baje' ya '5 minutes baad')."
             if language == "hi"
             else "Please provide the event date and time."
         )
+        return msg, "ask_datetime", None, language
 
     if event_datetime <= timezone.now():
-        return (
+        msg = (
             "Yeh event time beet chuka hai. Kripya aage ka time batayein."
             if language == "hi"
             else "That event date and time is in the past. Please provide a future date and time."
         )
+        return msg, "ask_datetime", None, language
+
+    normalized_cmd = re.sub(r"\bkro\b|\bkrna\b", "karo", normalize_hindi_script(command_text or ""), flags=re.IGNORECASE)
+    explicit_fix = bool(EXPLICIT_FIX_COMMAND_PATTERN.search(normalized_cmd))
 
     if advance_minutes is None:
-        request.session["pending_event"] = {
-            "title": title,
-            "event_datetime": event_datetime.isoformat(),
-            "input_method": input_method,
-            "language": language,
-        }
-        evt_str = event_datetime.strftime("%d %B %Y, %I:%M %p")
-        if custom_reply and intent == "ask_notice":
-            return custom_reply
-        return (
-            f"Aapki {title.lower()} {evt_str} par hai. Event se kitni der pehle call karoon?"
-            if language == "hi"
-            else f"Your {title.lower()} is on {evt_str}. When should I call you before this event?"
-        )
+        if input_method == "voice" or explicit_fix:
+            advance_minutes = 0
+        else:
+            request.session["pending_event"] = {
+                "title": title,
+                "event_datetime": event_datetime.isoformat(),
+                "input_method": input_method,
+                "language": language,
+            }
+            evt_str = event_datetime.strftime("%d %B %Y, %I:%M %p")
+            if custom_reply and intent == "ask_notice":
+                return custom_reply, "ask_notice", None, language
+            msg = (
+                f"Aapki {title.lower()} {evt_str} par hai. Event se kitni der pehle call karoon?"
+                if language == "hi"
+                else f"Your {title.lower()} is on {evt_str}. When should I call you before this event?"
+            )
+            return msg, "ask_notice", None, language
 
     reminder_datetime = event_datetime - timedelta(minutes=advance_minutes)
     if reminder_datetime <= timezone.now():
@@ -702,18 +807,19 @@ def _apply_resolved_intent(
             "input_method": input_method,
             "language": language,
         }
-        return (
+        msg = (
             f"{_format_notice_phrase(advance_minutes).capitalize()} "
             f"puts the reminder time in the past for "
             f"{event_datetime.strftime('%d %B %Y, %I:%M %p')}. "
             "When should I call you before this event?"
         )
+        return msg, "ask_notice", None, language
 
     request.session.pop("pending_event", None)
     request.session.pop("pending_reminder", None)
 
     if input_method == "voice":
-        _, reply = _finalize_and_schedule_reminder(
+        reminder, reply = _finalize_and_schedule_reminder(
             user=request.user,
             title=title,
             event_datetime=event_datetime,
@@ -721,7 +827,7 @@ def _apply_resolved_intent(
             input_method="voice",
             language=language,
         )
-        return reply
+        return reply, "schedule", reminder, language
 
     request.session["pending_reminder"] = {
         "title": title,
@@ -730,31 +836,38 @@ def _apply_resolved_intent(
         "input_method": input_method,
         "language": language,
     }
-    return (
+    msg = (
         f"{title}: Your reminder call will be at "
         f"{reminder_datetime.strftime('%d %B %Y, %I:%M %p')} "
         f"({_format_notice_phrase(advance_minutes)}). "
         "Would you like to confirm this reminder? Reply Yes or No."
     )
+    return msg, "confirm", None, language
 
 
 def _deterministic_turn(request, command, input_method, preferred_voice_lang=""):
     pending_event = request.session.get("pending_event")
     pending_reminder = request.session.get("pending_reminder")
 
+    if command and GREETING_PATTERN.match(command):
+        greet_lang = "hi" if HINDI_GREETING_PATTERN.search(command) else "en"
+        return _apply_resolved_intent(
+            request, "greeting", "Reminder", None, None, input_method, greet_lang, command_text=command
+        )
+
     if pending_reminder:
         answer = _normalize_answer(command)
         if answer in CONFIRM_ANSWERS:
             return _apply_resolved_intent(
                 request, "confirm", "Reminder", None, None, input_method,
-                pending_reminder.get("language", "en"),
+                pending_reminder.get("language", "en"), command_text=command,
             )
         if answer in CANCEL_ANSWERS:
             return _apply_resolved_intent(
                 request, "cancel", "Reminder", None, None, input_method,
-                pending_reminder.get("language", "en"),
+                pending_reminder.get("language", "en"), command_text=command,
             )
-        return "Please reply Yes to confirm or No to cancel."
+        return "Please reply Yes to confirm or No to cancel.", "confirm", None, "en"
 
     if pending_event:
         answer = _normalize_answer(command)
@@ -762,28 +875,39 @@ def _deterministic_turn(request, command, input_method, preferred_voice_lang="")
             return _apply_resolved_intent(
                 request, "cancel", "Reminder", None, None, input_method,
                 pending_event.get("language", "en") if isinstance(pending_event, dict) else "en",
+                command_text=command,
             )
         advance_minutes = extract_advance_notice(command, require_before_keyword=False)
         if advance_minutes is None:
-            return (
-                "Please specify how early I should call you. "
-                "For example, 30 minutes, 1 hour, or at event time."
+            # If the user started a brand new full reminder command instead of answering advance notice, honor the new command
+            new_dt = extract_event_datetime(command)
+            if new_dt:
+                request.session.pop("pending_event", None)
+                pending_event = None
+            else:
+                return (
+                    "Please specify how early I should call you. "
+                    "For example, 30 minutes, 1 hour, or at event time.",
+                    "ask_notice",
+                    None,
+                    pending_event.get("language", "en") if isinstance(pending_event, dict) else "en",
+                )
+        if pending_event is not None:
+            if isinstance(pending_event, dict):
+                evt_dt = datetime.fromisoformat(pending_event["event_datetime"])
+                title = pending_event["title"]
+                prev_lang = pending_event.get("language", "en")
+            else:
+                evt_dt = datetime.fromisoformat(pending_event)
+                title = "Reminder"
+                prev_lang = "en"
+            lang = "hi" if "hi" in {prev_lang, detect_command_language(command, preferred_voice_lang)} else "en"
+            return _apply_resolved_intent(
+                request, "schedule", title, evt_dt, advance_minutes, input_method, lang, command_text=command
             )
-        if isinstance(pending_event, dict):
-            evt_dt = datetime.fromisoformat(pending_event["event_datetime"])
-            title = pending_event["title"]
-            prev_lang = pending_event.get("language", "en")
-        else:
-            evt_dt = datetime.fromisoformat(pending_event)
-            title = "Reminder"
-            prev_lang = "en"
-        lang = "hi" if "hi" in {prev_lang, detect_command_language(command, preferred_voice_lang)} else "en"
-        return _apply_resolved_intent(
-            request, "schedule", title, evt_dt, advance_minutes, input_method, lang
-        )
 
     if not command:
-        return "Please enter your reminder command."
+        return "Please enter your reminder command.", "ask_datetime", None, "en"
 
     reminder_lang = detect_command_language(command, preferred_voice_lang)
     event_datetime = extract_event_datetime(command)
@@ -801,6 +925,7 @@ def _deterministic_turn(request, command, input_method, preferred_voice_lang="")
         advance_minutes,
         input_method,
         reminder_lang,
+        command_text=command,
     )
 
 
@@ -834,13 +959,17 @@ def _run_reminder_turn(
             audio_mime=audio_mime,
             pending_state=pending_state,
             preferred_voice_lang=preferred_voice_lang,
+            input_method=input_method,
         )
         if gem_res:
             # Handle conversational confirmation/cancellation vs scheduling cleanly
-            if pending_reminder and gem_res["intent"] not in {"confirm", "cancel"}:
+            if pending_reminder and gem_res["intent"] not in {"confirm", "cancel", "greeting"}:
                 reply = "Please reply Yes to confirm or No to cancel."
+                resolved_intent = "confirm"
+                scheduled_rem = None
+                resolved_lang = pending_reminder.get("language", "en")
             else:
-                reply = _apply_resolved_intent(
+                reply, resolved_intent, scheduled_rem, resolved_lang = _apply_resolved_intent(
                     request=request,
                     intent=gem_res["intent"],
                     title=gem_res["title"],
@@ -849,14 +978,31 @@ def _run_reminder_turn(
                     input_method=input_method,
                     language=gem_res["language"],
                     custom_reply=gem_res["reply_message"],
+                    command_text=gem_res["transcript"] or command,
                 )
-            return reply, "gemini", gem_res["transcript"], ""
+            tts_en, tts_hi = _build_tts_payload(resolved_lang, resolved_intent, scheduled_rem, reply)
+            return reply, "gemini", gem_res["transcript"], "", {
+                "intent": resolved_intent,
+                "language": resolved_lang,
+                "scheduled": bool(scheduled_rem),
+                "tts_text": tts_en,
+                "tts_text_hi": tts_hi,
+            }
 
         if audio_bytes:
-            return None, "none", "", gem_err or "Could not understand audio clip via Gemini."
+            return None, "none", "", gem_err or "Could not understand audio clip via Gemini.", {}
 
-    reply = _deterministic_turn(request, command, input_method, preferred_voice_lang)
-    return reply, "local", command, ""
+    reply, resolved_intent, scheduled_rem, resolved_lang = _deterministic_turn(
+        request, command, input_method, preferred_voice_lang
+    )
+    tts_en, tts_hi = _build_tts_payload(resolved_lang, resolved_intent, scheduled_rem, reply)
+    return reply, "local", command, "", {
+        "intent": resolved_intent,
+        "language": resolved_lang,
+        "scheduled": bool(scheduled_rem),
+        "tts_text": tts_en,
+        "tts_text_hi": tts_hi,
+    }
 
 
 @never_cache
@@ -864,6 +1010,13 @@ def _run_reminder_turn(
 def reminder_home(request):
     response = ""
     ai_provider = "local"
+    turn_meta = {
+        "intent": "idle",
+        "language": "en",
+        "scheduled": False,
+        "tts_text": "",
+        "tts_text_hi": "",
+    }
 
     if request.method == "POST":
         command = request.POST.get("command", "").strip()
@@ -871,7 +1024,7 @@ def reminder_home(request):
         input_method = raw_input_method if raw_input_method in {"voice", "text"} else "text"
         preferred_voice_lang = request.POST.get("voice_lang", "").strip()
 
-        response, ai_provider, _, _ = _run_reminder_turn(
+        response, ai_provider, _, _, turn_meta = _run_reminder_turn(
             request=request,
             command=command,
             input_method=input_method,
@@ -895,6 +1048,11 @@ def reminder_home(request):
             "response": response,
             "stage": stage,
             "ai_provider": ai_provider,
+            "intent": turn_meta.get("intent", "idle"),
+            "language": turn_meta.get("language", "en"),
+            "scheduled": turn_meta.get("scheduled", False),
+            "tts_text": turn_meta.get("tts_text", response),
+            "tts_text_hi": turn_meta.get("tts_text_hi", response),
             "quick_options": quick_options if response else [],
             "recent_reminders": recent_reminders,
             "user_phone": user_phone,
@@ -943,7 +1101,7 @@ def voice_audio_command(request):
     audio_mime = getattr(audio_file, "content_type", "") or "audio/webm"
     preferred_voice_lang = request.POST.get("voice_lang", "").strip()
 
-    response_text, ai_provider, transcript, err = _run_reminder_turn(
+    response_text, ai_provider, transcript, err, turn_meta = _run_reminder_turn(
         request=request,
         command="",
         input_method="voice",
@@ -966,6 +1124,11 @@ def voice_audio_command(request):
         "transcript": transcript,
         "response": response_text,
         "ai_provider": ai_provider,
+        "intent": turn_meta.get("intent", "idle"),
+        "language": turn_meta.get("language", "en"),
+        "scheduled": turn_meta.get("scheduled", False),
+        "tts_text": turn_meta.get("tts_text", response_text),
+        "tts_text_hi": turn_meta.get("tts_text_hi", response_text),
         "stage": _get_stage(pending_event, pending_reminder),
         "quick_options": quick_options if response_text else [],
         "recent_reminders": _get_recent_reminders(request.user),

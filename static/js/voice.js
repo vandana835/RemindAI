@@ -11,6 +11,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const inputMethod = document.getElementById("input_method");
     const voiceStatus = document.getElementById("voice-status");
     const autoProceedToggle = document.getElementById("auto-proceed-toggle");
+    const voiceReplyToggle = document.getElementById("voice-reply-toggle");
     const voiceLangSelect = document.getElementById("voice-lang-select");
     const modeIndicator = document.getElementById("mode-indicator");
     const statusBadge = document.getElementById("assistant-status-badge");
@@ -31,6 +32,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     const AUTO_PROCEED_STORAGE_KEY = "remindai_auto_proceed";
+    const VOICE_REPLY_STORAGE_KEY = "remindai_voice_reply";
     const VOICE_LANG_STORAGE_KEY = "remindai_voice_lang";
 
     // micMode: "idle" | "single" | "live"
@@ -40,9 +42,36 @@ document.addEventListener("DOMContentLoaded", function () {
     let isSubmitting = false;
     let pendingAutoSubmit = false;
     let committedText = commandInput.value.trim();
+    let unsubmittedInterim = "";
     let nextResultIndex = 0;
     let restartTimer = null;
+    let interimFlushTimer = null;
     let consecutiveErrors = 0;
+
+    let isSpeaking = false;
+    let pausedForTts = false;
+    let ttsSafetyTimer = null;
+    let cachedVoices = [];
+    let recognitionRef = null;
+    let startRecognitionRef = null;
+    let stopVoiceRef = null;
+
+    function loadVoices() {
+        if (!window.speechSynthesis || typeof window.speechSynthesis.getVoices !== "function") {
+            return;
+        }
+        const voices = window.speechSynthesis.getVoices();
+        if (Array.isArray(voices) && voices.length > 0) {
+            cachedVoices = voices;
+        }
+    }
+
+    if (window.speechSynthesis) {
+        loadVoices();
+        if (typeof window.speechSynthesis.onvoiceschanged !== "undefined") {
+            window.speechSynthesis.onvoiceschanged = loadVoices;
+        }
+    }
 
     function getSelectedVoiceLang() {
         return voiceLangSelect && voiceLangSelect.value === "hi-IN" ? "hi-IN" : "en-IN";
@@ -74,6 +103,148 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function isAutoProceedEnabled() {
         return Boolean(autoProceedToggle && autoProceedToggle.checked);
+    }
+
+    if (voiceReplyToggle) {
+        const storedVoiceReply = localStorage.getItem(VOICE_REPLY_STORAGE_KEY);
+        voiceReplyToggle.checked = storedVoiceReply !== "false";
+        voiceReplyToggle.addEventListener("change", function () {
+            localStorage.setItem(VOICE_REPLY_STORAGE_KEY, String(voiceReplyToggle.checked));
+            if (!voiceReplyToggle.checked) {
+                stopSpeaking();
+            }
+        });
+    }
+
+    function isVoiceReplyEnabled() {
+        return Boolean(
+            (!voiceReplyToggle || voiceReplyToggle.checked) &&
+            window.speechSynthesis &&
+            typeof window.SpeechSynthesisUtterance === "function"
+        );
+    }
+
+    function pickBestVoice(langPrefix) {
+        loadVoices();
+        const lower = (langPrefix || "").toLowerCase();
+        const exact = cachedVoices.find(function (v) {
+            return (v.lang || "").toLowerCase() === lower;
+        });
+        if (exact) {
+            return exact;
+        }
+        const shortCode = lower.split("-")[0];
+        return cachedVoices.find(function (v) {
+            return (v.lang || "").toLowerCase().startsWith(shortCode);
+        }) || null;
+    }
+
+    function stopSpeaking() {
+        if (ttsSafetyTimer) {
+            clearTimeout(ttsSafetyTimer);
+            ttsSafetyTimer = null;
+        }
+        isSpeaking = false;
+        pausedForTts = false;
+        if (window.speechSynthesis && typeof window.speechSynthesis.cancel === "function") {
+            try {
+                window.speechSynthesis.cancel();
+            } catch (err) {
+                // Ignore speechSynthesis cancel errors
+            }
+        }
+        updateMicUI();
+    }
+
+    function speakAssistantReply(data, onAfterSpeak) {
+        const rawText = (data && (data.tts_text || data.response)) ? String(data.tts_text || data.response).trim() : "";
+        if (!rawText || !isVoiceReplyEnabled()) {
+            if (typeof onAfterSpeak === "function") {
+                onAfterSpeak();
+            }
+            return;
+        }
+
+        stopSpeaking();
+
+        let textToSpeak = rawText;
+        let targetLang = "en-IN";
+        let chosenVoice = pickBestVoice("en-IN") || pickBestVoice("en");
+
+        if (data && data.language === "hi") {
+            const hiVoice = pickBestVoice("hi-IN") || pickBestVoice("hi");
+            const hiText = String(data.tts_text_hi || "").trim();
+            if (hiVoice && hiText && /[\u0900-\u097F]/.test(hiText)) {
+                textToSpeak = hiText;
+                targetLang = "hi-IN";
+                chosenVoice = hiVoice;
+            }
+        }
+
+        if (restartTimer) {
+            clearTimeout(restartTimer);
+            restartTimer = null;
+        }
+        if (isRecognizing && recognitionRef) {
+            pausedForTts = true;
+            try {
+                recognitionRef.stop();
+            } catch (err) {
+                // Ignore stop error
+            }
+        }
+
+        isSpeaking = true;
+        updateMicUI();
+
+        let done = false;
+        function finishSpeech() {
+            if (done) {
+                return;
+            }
+            done = true;
+            if (ttsSafetyTimer) {
+                clearTimeout(ttsSafetyTimer);
+                ttsSafetyTimer = null;
+            }
+            isSpeaking = false;
+            const wasPausedForTts = pausedForTts;
+            pausedForTts = false;
+            updateMicUI();
+
+            if (typeof onAfterSpeak === "function") {
+                onAfterSpeak();
+                return;
+            }
+            if ((micMode === "live" || wasPausedForTts) && micMode === "live" && startRecognitionRef) {
+                if (voiceStatus && isAutoProceedEnabled()) {
+                    voiceStatus.textContent = "Live Mic ON — Speak your next command anytime.";
+                }
+                setTimeout(function () {
+                    if (micMode === "live" && !isSpeaking && startRecognitionRef) {
+                        startRecognitionRef();
+                    }
+                }, 180);
+            }
+        }
+
+        try {
+            const utterance = new window.SpeechSynthesisUtterance(textToSpeak);
+            utterance.lang = targetLang;
+            if (chosenVoice) {
+                utterance.voice = chosenVoice;
+            }
+            utterance.rate = 1.0;
+            utterance.pitch = 1.0;
+            utterance.onend = finishSpeech;
+            utterance.onerror = finishSpeech;
+
+            const safetyMs = Math.min(Math.max(textToSpeak.length * 95, 4500), 16000);
+            ttsSafetyTimer = setTimeout(finishSpeech, safetyMs);
+            window.speechSynthesis.speak(utterance);
+        } catch (err) {
+            finishSpeech();
+        }
     }
 
     function updateMicUI() {
@@ -110,9 +281,12 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         if (statusBadge && statusText) {
-            statusBadge.classList.toggle("is-live", isLive);
-            statusBadge.classList.toggle("is-single", isSingle);
-            statusText.textContent = isLive
+            statusBadge.classList.toggle("is-live", !isSpeaking && isLive);
+            statusBadge.classList.toggle("is-single", !isSpeaking && isSingle);
+            statusBadge.classList.toggle("is-speaking", isSpeaking);
+            statusText.textContent = isSpeaking
+                ? "Gemini Speaking"
+                : isLive
                 ? "Live Mic ON"
                 : isSingle
                 ? "Listening"
@@ -788,6 +962,13 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
 
+        if (interimFlushTimer) {
+            clearTimeout(interimFlushTimer);
+            interimFlushTimer = null;
+        }
+        unsubmittedInterim = "";
+        stopSpeaking();
+
         isSubmitting = true;
         if (submitButton) {
             submitButton.disabled = true;
@@ -828,10 +1009,14 @@ document.addEventListener("DOMContentLoaded", function () {
             renderRecentReminders(data.recent_reminders);
 
             if (micMode === "live" && voiceStatus) {
-                voiceStatus.textContent = isAutoProceedEnabled()
+                voiceStatus.textContent = isVoiceReplyEnabled()
+                    ? "Live Mic ON — Gemini replying..."
+                    : isAutoProceedEnabled()
                     ? "Live Mic ON — Speak your next command anytime."
                     : "Live Mic ON — Continue speaking or tap an option.";
             }
+
+            speakAssistantReply(data);
         } catch (err) {
             if (voiceStatus) {
                 voiceStatus.textContent = "Could not process request. Please try again.";
@@ -865,7 +1050,9 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 
     commandInput.addEventListener("input", function () {
+        stopSpeaking();
         committedText = commandInput.value;
+        unsubmittedInterim = "";
         inputMethod.value = "text";
     });
 
@@ -944,12 +1131,30 @@ document.addEventListener("DOMContentLoaded", function () {
     let audioChunks = [];
     let audioStream = null;
     let audioStopTimer = null;
+    let silencePollTimer = null;
+    let audioContext = null;
     let isRecordingAudio = false;
+    let speechDetected = false;
+    let recordingStartedAt = 0;
+    let aiAudioSessionActive = false;
+    let aiAudioCancelledByUser = false;
 
     function cleanupAudioStream() {
         if (audioStopTimer) {
             clearTimeout(audioStopTimer);
             audioStopTimer = null;
+        }
+        if (silencePollTimer) {
+            clearInterval(silencePollTimer);
+            silencePollTimer = null;
+        }
+        if (audioContext) {
+            try {
+                audioContext.close();
+            } catch (err) {
+                // Ignore AudioContext close error
+            }
+            audioContext = null;
         }
         if (audioStream) {
             audioStream.getTracks().forEach(function (track) {
@@ -959,7 +1164,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    function updateGeminiAudioUI(recording, sending) {
+    function updateGeminiAudioUI(recording, sending, speakingLabel) {
         if (!geminiAudioBtn || !geminiAudioLabel) {
             return;
         }
@@ -969,9 +1174,73 @@ document.addEventListener("DOMContentLoaded", function () {
         if (sending) {
             geminiAudioLabel.textContent = "Gemini Thinking...";
         } else if (recording) {
-            geminiAudioLabel.textContent = "Send Audio";
+            geminiAudioLabel.textContent = "Listening... (Stop)";
+        } else if (speakingLabel) {
+            geminiAudioLabel.textContent = speakingLabel;
         } else {
             geminiAudioLabel.textContent = "AI Audio";
+        }
+    }
+
+    function startSilenceMonitor(stream, isAutoTurn) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+            return;
+        }
+        try {
+            audioContext = new AudioCtx();
+            const source = audioContext.createMediaStreamSource(stream);
+            const analyser = audioContext.createAnalyser();
+            analyser.fftSize = 1024;
+            source.connect(analyser);
+            const samples = new Uint8Array(analyser.fftSize);
+            let lastSpeechAt = Date.now();
+
+            silencePollTimer = setInterval(function () {
+                if (!isRecordingAudio || !mediaRecorder || mediaRecorder.state !== "recording") {
+                    return;
+                }
+                analyser.getByteTimeDomainData(samples);
+                let sumSquares = 0;
+                for (let i = 0; i < samples.length; i += 1) {
+                    const normalized = (samples[i] - 128) / 128;
+                    sumSquares += normalized * normalized;
+                }
+                const rms = Math.sqrt(sumSquares / samples.length);
+                const now = Date.now();
+                const elapsed = now - recordingStartedAt;
+
+                if (elapsed >= 350 && rms > 0.024) {
+                    speechDetected = true;
+                    lastSpeechAt = now;
+                }
+
+                if (speechDetected && elapsed >= 750 && now - lastSpeechAt >= 1250) {
+                    isRecordingAudio = false;
+                    updateGeminiAudioUI(false, true);
+                    try {
+                        mediaRecorder.stop();
+                    } catch (err) {
+                        cleanupAudioStream();
+                        updateGeminiAudioUI(false, false);
+                    }
+                    return;
+                }
+
+                if (isAutoTurn && !speechDetected && elapsed >= 7500) {
+                    aiAudioCancelledByUser = true;
+                    aiAudioSessionActive = false;
+                    isRecordingAudio = false;
+                    try {
+                        mediaRecorder.stop();
+                    } catch (err) {
+                        cleanupAudioStream();
+                        updateGeminiAudioUI(false, false);
+                    }
+                }
+            }, 80);
+        } catch (err) {
+            // Gracefully fall back without Web Audio silence detection
         }
     }
 
@@ -1003,10 +1272,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 body: formData,
             });
             if (handleAuthRedirect(res)) {
+                aiAudioSessionActive = false;
+                updateGeminiAudioUI(false, false);
                 return;
             }
             const data = await res.json();
             if (!res.ok || !data.ok) {
+                aiAudioSessionActive = false;
+                updateGeminiAudioUI(false, false);
                 if (voiceStatus) {
                     voiceStatus.textContent = (data && data.error) || "Gemini audio failed. Try Speak or Live Mic.";
                 }
@@ -1019,12 +1292,114 @@ document.addEventListener("DOMContentLoaded", function () {
             }
             renderAssistantResponse(data);
             renderRecentReminders(data.recent_reminders);
+
+            const shouldContinue = Boolean(
+                aiAudioSessionActive &&
+                !data.scheduled &&
+                (
+                    data.intent === "greeting" ||
+                    data.intent === "ask_datetime" ||
+                    data.stage === "advance_notice" ||
+                    data.stage === "confirm"
+                )
+            );
+
+            updateGeminiAudioUI(false, false, isVoiceReplyEnabled() ? "Gemini Speaking..." : null);
+            speakAssistantReply(data, function () {
+                if (shouldContinue && aiAudioSessionActive && !isRecordingAudio) {
+                    startGeminiAudioCapture(true);
+                } else {
+                    aiAudioSessionActive = false;
+                    updateGeminiAudioUI(false, false);
+                }
+            });
         } catch (err) {
+            aiAudioSessionActive = false;
+            updateGeminiAudioUI(false, false);
             if (voiceStatus) {
                 voiceStatus.textContent = "Could not send audio to Gemini. Please try again.";
             }
-        } finally {
+        }
+    }
+
+    async function startGeminiAudioCapture(isAutoTurn) {
+        if (micMode !== "idle" && typeof stopVoiceRef === "function") {
+            stopVoiceRef();
+        }
+        stopSpeaking();
+        aiAudioCancelledByUser = false;
+
+        try {
+            audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+            let chosenType = "";
+            for (let i = 0; i < preferredTypes.length; i += 1) {
+                if (MediaRecorder.isTypeSupported(preferredTypes[i])) {
+                    chosenType = preferredTypes[i];
+                    break;
+                }
+            }
+            audioChunks = [];
+            speechDetected = false;
+            recordingStartedAt = Date.now();
+            mediaRecorder = chosenType
+                ? new MediaRecorder(audioStream, { mimeType: chosenType })
+                : new MediaRecorder(audioStream);
+
+            mediaRecorder.ondataavailable = function (ev) {
+                if (ev.data && ev.data.size > 0) {
+                    audioChunks.push(ev.data);
+                }
+            };
+
+            mediaRecorder.onstop = function () {
+                const finalMime = (mediaRecorder && mediaRecorder.mimeType) || chosenType || "audio/webm";
+                const blob = new Blob(audioChunks, { type: finalMime });
+                cleanupAudioStream();
+                isRecordingAudio = false;
+
+                if (aiAudioCancelledByUser) {
+                    aiAudioCancelledByUser = false;
+                    updateGeminiAudioUI(false, false);
+                    if (voiceStatus) {
+                        voiceStatus.textContent = "AI Audio stopped.";
+                    }
+                    return;
+                }
+                if (!blob || blob.size < 256) {
+                    aiAudioSessionActive = false;
+                    updateGeminiAudioUI(false, false);
+                    if (voiceStatus) {
+                        voiceStatus.textContent = "Recording was too short. Tap AI Audio and speak again.";
+                    }
+                    return;
+                }
+                sendAudioToGemini(blob, finalMime);
+            };
+
+            isRecordingAudio = true;
+            updateGeminiAudioUI(true, false);
+            if (voiceStatus) {
+                voiceStatus.textContent = isAutoTurn
+                    ? "Listening... Tell me your event, date & time (auto-sends when you pause)."
+                    : "Listening hands-free for Gemini... Say 'Hi' or speak your reminder (auto-sends on pause).";
+            }
+            mediaRecorder.start();
+            startSilenceMonitor(audioStream, Boolean(isAutoTurn));
+            audioStopTimer = setTimeout(function () {
+                if (isRecordingAudio && mediaRecorder && mediaRecorder.state === "recording") {
+                    isRecordingAudio = false;
+                    mediaRecorder.stop();
+                }
+            }, 15000);
+        } catch (err) {
+            cleanupAudioStream();
+            isRecordingAudio = false;
+            aiAudioSessionActive = false;
             updateGeminiAudioUI(false, false);
+            if (voiceStatus) {
+                voiceStatus.textContent = "Microphone permission is required for AI Audio recording.";
+            }
         }
     }
 
@@ -1038,10 +1413,17 @@ document.addEventListener("DOMContentLoaded", function () {
             geminiAudioBtn.disabled = true;
             geminiAudioBtn.title = "Audio recording is not supported in this browser";
         } else {
-            geminiAudioBtn.addEventListener("click", async function () {
+            geminiAudioBtn.addEventListener("click", function () {
                 if (isRecordingAudio && mediaRecorder) {
+                    const elapsed = Date.now() - recordingStartedAt;
+                    if (elapsed < 550 && !speechDetected) {
+                        aiAudioCancelledByUser = true;
+                        aiAudioSessionActive = false;
+                    } else {
+                        aiAudioCancelledByUser = false;
+                    }
                     isRecordingAudio = false;
-                    updateGeminiAudioUI(false, true);
+                    updateGeminiAudioUI(false, !aiAudioCancelledByUser);
                     try {
                         mediaRecorder.stop();
                     } catch (err) {
@@ -1051,67 +1433,19 @@ document.addEventListener("DOMContentLoaded", function () {
                     return;
                 }
 
-                // Pause SpeechRecognition if running so mic streams don't conflict
-                if (micMode !== "idle" && typeof stopVoice === "function") {
-                    stopVoice();
-                }
-
-                try {
-                    audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                    const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
-                    let chosenType = "";
-                    for (let i = 0; i < preferredTypes.length; i += 1) {
-                        if (MediaRecorder.isTypeSupported(preferredTypes[i])) {
-                            chosenType = preferredTypes[i];
-                            break;
-                        }
-                    }
-                    audioChunks = [];
-                    mediaRecorder = chosenType
-                        ? new MediaRecorder(audioStream, { mimeType: chosenType })
-                        : new MediaRecorder(audioStream);
-
-                    mediaRecorder.ondataavailable = function (ev) {
-                        if (ev.data && ev.data.size > 0) {
-                            audioChunks.push(ev.data);
-                        }
-                    };
-
-                    mediaRecorder.onstop = function () {
-                        const finalMime = (mediaRecorder && mediaRecorder.mimeType) || chosenType || "audio/webm";
-                        const blob = new Blob(audioChunks, { type: finalMime });
-                        cleanupAudioStream();
-                        isRecordingAudio = false;
-                        if (!blob || blob.size < 256) {
-                            updateGeminiAudioUI(false, false);
-                            if (voiceStatus) {
-                                voiceStatus.textContent = "Recording was too short. Hold/speak a bit longer.";
-                            }
-                            return;
-                        }
-                        sendAudioToGemini(blob, finalMime);
-                    };
-
-                    isRecordingAudio = true;
-                    updateGeminiAudioUI(true, false);
-                    if (voiceStatus) {
-                        voiceStatus.textContent = "Recording for Gemini AI... Speak in Hindi or English, then click Send Audio.";
-                    }
-                    mediaRecorder.start();
-                    audioStopTimer = setTimeout(function () {
-                        if (isRecordingAudio && mediaRecorder && mediaRecorder.state === "recording") {
-                            isRecordingAudio = false;
-                            mediaRecorder.stop();
-                        }
-                    }, 20000);
-                } catch (err) {
-                    cleanupAudioStream();
-                    isRecordingAudio = false;
+                if (aiAudioSessionActive || isSpeaking) {
+                    aiAudioSessionActive = false;
+                    aiAudioCancelledByUser = true;
+                    stopSpeaking();
                     updateGeminiAudioUI(false, false);
                     if (voiceStatus) {
-                        voiceStatus.textContent = "Microphone permission is required for AI Audio recording.";
+                        voiceStatus.textContent = "AI Audio stopped.";
                     }
+                    return;
                 }
+
+                aiAudioSessionActive = true;
+                startGeminiAudioCapture(false);
             });
         }
     }
@@ -1132,6 +1466,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     const recognition = new SpeechRecognition();
+    recognitionRef = recognition;
     recognition.lang = getSelectedVoiceLang();
     recognition.continuous = false;
     recognition.interimResults = true;
@@ -1149,7 +1484,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     function startRecognitionSafely() {
-        if (micMode === "idle" || isRecognizing) {
+        if (micMode === "idle" || isRecognizing || isSpeaking) {
             return;
         }
         nextResultIndex = 0;
@@ -1162,12 +1497,19 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    startRecognitionRef = startRecognitionSafely;
+
     function stopVoice(statusMessage) {
         pendingMode = null;
         micMode = "idle";
+        unsubmittedInterim = "";
         if (restartTimer) {
             clearTimeout(restartTimer);
             restartTimer = null;
+        }
+        if (interimFlushTimer) {
+            clearTimeout(interimFlushTimer);
+            interimFlushTimer = null;
         }
         updateMicUI();
         try {
@@ -1180,12 +1522,30 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
+    stopVoiceRef = stopVoice;
+
     function startMode(targetMode) {
+        stopSpeaking();
+        if (aiAudioSessionActive && isRecordingAudio && mediaRecorder) {
+            aiAudioCancelledByUser = true;
+            aiAudioSessionActive = false;
+            isRecordingAudio = false;
+            try {
+                mediaRecorder.stop();
+            } catch (err) {
+                cleanupAudioStream();
+            }
+        }
         if (restartTimer) {
             clearTimeout(restartTimer);
             restartTimer = null;
         }
+        if (interimFlushTimer) {
+            clearTimeout(interimFlushTimer);
+            interimFlushTimer = null;
+        }
         consecutiveErrors = 0;
+        unsubmittedInterim = "";
         committedText = commandInput.value.trim();
         inputMethod.value = "voice";
 
@@ -1208,11 +1568,11 @@ document.addEventListener("DOMContentLoaded", function () {
         if (voiceStatus) {
             if (targetMode === "live") {
                 voiceStatus.textContent = isAutoProceedEnabled()
-                    ? "Live Mic ON (Auto-Proceed ON)... Speak anytime."
+                    ? "Live Mic ON (Auto-Proceed ON)... Say 'Hi' or speak your reminder."
                     : "Live Mic ON — Speak to type continuously.";
             } else {
                 voiceStatus.textContent = isAutoProceedEnabled()
-                    ? "Speak now (Auto-Proceed ON)..."
+                    ? "Speak now (Auto-Proceed ON)... Say 'Hi' or your reminder."
                     : "Listening... Speak your command.";
             }
         }
@@ -1233,6 +1593,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (liveMicButton) {
         liveMicButton.addEventListener("click", function () {
             if (micMode === "live") {
+                stopSpeaking();
                 stopVoice("Live Mic paused.");
                 return;
             }
@@ -1266,6 +1627,11 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         if (finalChunk) {
+            if (interimFlushTimer) {
+                clearTimeout(interimFlushTimer);
+                interimFlushTimer = null;
+            }
+            unsubmittedInterim = "";
             committedText = committedText ? committedText + " " + finalChunk : finalChunk;
             commandInput.value = committedText;
 
@@ -1285,9 +1651,24 @@ document.addEventListener("DOMContentLoaded", function () {
                 voiceStatus.textContent = "Voice captured: " + committedText;
             }
         } else if (interimChunk) {
+            unsubmittedInterim = interimChunk;
             commandInput.value = committedText ? committedText + " " + interimChunk : interimChunk;
             if (voiceStatus) {
                 voiceStatus.textContent = "Listening: " + interimChunk;
+            }
+            if (interimFlushTimer) {
+                clearTimeout(interimFlushTimer);
+            }
+            if (isAutoProceedEnabled()) {
+                interimFlushTimer = setTimeout(function () {
+                    if (isRecognizing && !isSpeaking && unsubmittedInterim && isAutoProceedEnabled()) {
+                        try {
+                            recognition.stop();
+                        } catch (err) {
+                            // Ignore stop error
+                        }
+                    }
+                }, 1900);
             }
         }
     };
@@ -1323,6 +1704,23 @@ document.addEventListener("DOMContentLoaded", function () {
 
     recognition.onend = function () {
         isRecognizing = false;
+        if (interimFlushTimer) {
+            clearTimeout(interimFlushTimer);
+            interimFlushTimer = null;
+        }
+
+        if (pausedForTts) {
+            updateMicUI();
+            return;
+        }
+
+        if (unsubmittedInterim && isAutoProceedEnabled() && !isSubmitting) {
+            const pendingSpeech = commandInput.value.trim();
+            unsubmittedInterim = "";
+            if (pendingSpeech) {
+                submitCommand(pendingSpeech, "voice");
+            }
+        }
 
         if (pendingMode) {
             const nextMode = pendingMode;

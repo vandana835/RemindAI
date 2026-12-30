@@ -323,6 +323,12 @@ h1 {
     color: #9f1239;
 }
 
+.status-badge.is-speaking {
+    background: rgba(5, 150, 105, 0.14);
+    border-color: rgba(5, 150, 105, 0.42);
+    color: #065f46;
+}
+
 .status-dot {
     width: 7px;
     height: 7px;
@@ -340,6 +346,11 @@ h1 {
 .status-badge.is-live .status-dot {
     background: var(--live);
     box-shadow: 0 0 8px rgba(225, 29, 72, 0.5);
+}
+
+.status-badge.is-speaking .status-dot {
+    background: var(--emerald);
+    box-shadow: 0 0 8px rgba(5, 150, 105, 0.55);
 }
 
 @keyframes pulse-dot {

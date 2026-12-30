@@ -1355,7 +1355,6 @@ textarea:focus {
 .phone-info {
     display: inline-flex;
     align-items: center;
-    flex-wrap: wrap;
     gap: 8px;
     font-size: 0.81rem;
 }
@@ -1367,82 +1366,6 @@ textarea:focus {
 .phone-value {
     font-weight: 600;
     color: #67e8f9;
-}
-
-.phone-bar-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.phone-verified-pill {
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-    padding: 2px 8px;
-    border-radius: var(--radius-pill);
-    background: var(--emerald-soft);
-    border: 1px solid rgba(16, 185, 129, 0.45);
-    color: #6ee7b7;
-}
-
-.phone-verify-btn {
-    border-color: rgba(34, 211, 238, 0.42);
-    background: rgba(34, 211, 238, 0.14);
-    color: #67e8f9;
-}
-
-.phone-verify-btn:hover:not(:disabled) {
-    background: rgba(34, 211, 238, 0.24);
-    border-color: var(--cyan);
-    color: #ffffff;
-}
-
-.twilio-verify-box {
-    padding: 12px;
-    border-radius: 12px;
-    background: rgba(15, 23, 42, 0.78);
-    border: 1px solid rgba(34, 211, 238, 0.35);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    animation: fade-slide 0.2s ease;
-}
-
-.twilio-verify-title {
-    margin: 0;
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: #67e8f9;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-
-.twilio-verify-hint {
-    margin: 0;
-    font-size: 0.79rem;
-    line-height: 1.45;
-    color: var(--text-secondary);
-}
-
-.twilio-code-badge {
-    padding: 10px 14px;
-    border-radius: 10px;
-    background: rgba(99, 102, 241, 0.16);
-    border: 1px solid rgba(129, 140, 248, 0.45);
-    text-align: center;
-    font-family: "Plus Jakarta Sans", monospace;
-    font-size: 1.45rem;
-    font-weight: 800;
-    letter-spacing: 0.32em;
-    color: #ffffff;
-}
-
-.twilio-verify-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
 }
 
 .phone-form {

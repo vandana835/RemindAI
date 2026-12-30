@@ -22,13 +22,6 @@ document.addEventListener("DOMContentLoaded", function () {
     const phoneDisplay = document.getElementById("user-phone-display");
     const phoneSaveBtn = document.getElementById("phone-save-btn");
     const phoneCancelBtn = document.getElementById("phone-cancel-btn");
-    const phoneVerifiedBadge = document.getElementById("phone-verified-badge");
-    const phoneVerifyBtn = document.getElementById("phone-verify-btn");
-    const twilioVerifyBox = document.getElementById("twilio-verify-box");
-    const twilioVerifyHint = document.getElementById("twilio-verify-hint");
-    const twilioValidationCode = document.getElementById("twilio-validation-code");
-    const twilioCheckStatusBtn = document.getElementById("twilio-check-status-btn");
-    const twilioVerifyCloseBtn = document.getElementById("twilio-verify-close-btn");
 
     if (!form || !commandInput || !responseSlot) {
         return;
@@ -602,162 +595,6 @@ document.addEventListener("DOMContentLoaded", function () {
         return false;
     }
 
-    let twilioPollTimer = null;
-    let twilioPollRemaining = 0;
-
-    function stopTwilioVerifyPolling() {
-        if (twilioPollTimer) {
-            clearInterval(twilioPollTimer);
-            twilioPollTimer = null;
-        }
-        twilioPollRemaining = 0;
-    }
-
-    function updatePhoneVerificationUI(hasPhone, isVerified) {
-        if (phoneVerifiedBadge) {
-            phoneVerifiedBadge.classList.toggle("is-hidden", !(hasPhone && isVerified));
-        }
-        if (phoneVerifyBtn) {
-            phoneVerifyBtn.classList.toggle("is-hidden", !hasPhone || Boolean(isVerified));
-        }
-        if (isVerified && twilioVerifyBox) {
-            twilioVerifyBox.classList.add("is-hidden");
-            stopTwilioVerifyPolling();
-        }
-    }
-
-    async function checkTwilioVerificationStatus(manualClick) {
-        if (!phoneVerifyBtn || !phoneVerifyBtn.dataset.statusUrl) {
-            return;
-        }
-        if (manualClick && twilioCheckStatusBtn) {
-            twilioCheckStatusBtn.disabled = true;
-            twilioCheckStatusBtn.textContent = "Checking...";
-        }
-        try {
-            const res = await fetch(phoneVerifyBtn.dataset.statusUrl, {
-                headers: { "X-Requested-With": "XMLHttpRequest" },
-            });
-            if (handleAuthRedirect(res)) {
-                stopTwilioVerifyPolling();
-                return;
-            }
-            const data = await res.json();
-            if (res.ok && data.ok && data.verified) {
-                updatePhoneVerificationUI(true, true);
-                if (Array.isArray(data.recent_reminders)) {
-                    renderRecentReminders(data.recent_reminders);
-                }
-                setRemindersFeedback("Phone number verified with Twilio! Reminder calls are active.", false);
-                return;
-            }
-            if (manualClick) {
-                const msg = (data && data.error) || "Not verified yet. Please answer the Twilio call and enter the 6-digit code.";
-                setRemindersFeedback(msg, Boolean(data && data.error));
-            }
-        } catch (err) {
-            if (manualClick) {
-                setRemindersFeedback("Could not check Twilio verification status right now.", true);
-            }
-        } finally {
-            if (manualClick && twilioCheckStatusBtn) {
-                twilioCheckStatusBtn.disabled = false;
-                twilioCheckStatusBtn.textContent = "I Entered Code";
-            }
-        }
-    }
-
-    if (phoneVerifyBtn) {
-        phoneVerifyBtn.addEventListener("click", async function () {
-            const startUrl = phoneVerifyBtn.dataset.startUrl;
-            if (!startUrl) {
-                return;
-            }
-            phoneVerifyBtn.disabled = true;
-            const prevLabel = phoneVerifyBtn.textContent;
-            phoneVerifyBtn.textContent = "Calling...";
-
-            const body = new FormData();
-            const csrfInput = form.querySelector('input[name="csrfmiddlewaretoken"]');
-            if (csrfInput) {
-                body.append("csrfmiddlewaretoken", csrfInput.value);
-            }
-            if (phoneForm && !phoneForm.classList.contains("is-hidden") && phoneInput && phoneInput.value.trim()) {
-                body.append("phone_number", phoneInput.value.trim());
-            }
-
-            try {
-                const res = await fetch(startUrl, {
-                    method: "POST",
-                    headers: { "X-Requested-With": "XMLHttpRequest" },
-                    body: body,
-                });
-                if (handleAuthRedirect(res)) {
-                    return;
-                }
-                const data = await res.json();
-                if (!res.ok || !data.ok) {
-                    setRemindersFeedback(data.error || "Could not start Twilio verification.", true);
-                    return;
-                }
-
-                if (phoneDisplay && data.phone_number) {
-                    phoneDisplay.textContent = data.phone_number;
-                }
-
-                if (data.already_verified || data.verified) {
-                    updatePhoneVerificationUI(true, true);
-                    if (Array.isArray(data.recent_reminders)) {
-                        renderRecentReminders(data.recent_reminders);
-                    }
-                    setRemindersFeedback(data.message || "Phone number is already verified with Twilio!", false);
-                    return;
-                }
-
-                if (twilioValidationCode) {
-                    twilioValidationCode.textContent = data.validation_code || "------";
-                }
-                if (twilioVerifyHint && data.message) {
-                    twilioVerifyHint.textContent = data.message;
-                }
-                if (twilioVerifyBox) {
-                    twilioVerifyBox.classList.remove("is-hidden");
-                }
-                updatePhoneVerificationUI(true, false);
-                setRemindersFeedback("Twilio is calling your phone now. Dial the 6-digit code shown below.", false);
-
-                stopTwilioVerifyPolling();
-                twilioPollRemaining = 15;
-                twilioPollTimer = setInterval(function () {
-                    twilioPollRemaining -= 1;
-                    if (twilioPollRemaining <= 0) {
-                        stopTwilioVerifyPolling();
-                        return;
-                    }
-                    checkTwilioVerificationStatus(false);
-                }, 4000);
-            } catch (err) {
-                setRemindersFeedback("Failed to start Twilio verification. Please try again.", true);
-            } finally {
-                phoneVerifyBtn.disabled = false;
-                phoneVerifyBtn.textContent = prevLabel;
-            }
-        });
-    }
-
-    if (twilioCheckStatusBtn) {
-        twilioCheckStatusBtn.addEventListener("click", function () {
-            checkTwilioVerificationStatus(true);
-        });
-    }
-
-    if (twilioVerifyCloseBtn && twilioVerifyBox) {
-        twilioVerifyCloseBtn.addEventListener("click", function () {
-            twilioVerifyBox.classList.add("is-hidden");
-            stopTwilioVerifyPolling();
-        });
-    }
-
     if (phoneForm) {
         phoneForm.addEventListener("submit", async function (event) {
             event.preventDefault();
@@ -786,11 +623,6 @@ document.addEventListener("DOMContentLoaded", function () {
                     phoneEditToggle.textContent = "Change";
                 }
                 phoneForm.classList.add("is-hidden");
-                if (twilioVerifyBox) {
-                    twilioVerifyBox.classList.add("is-hidden");
-                    stopTwilioVerifyPolling();
-                }
-                updatePhoneVerificationUI(Boolean(data.phone_number), Boolean(data.twilio_verified));
                 if (Array.isArray(data.recent_reminders)) {
                     renderRecentReminders(data.recent_reminders);
                 }

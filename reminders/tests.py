@@ -360,6 +360,7 @@ class ReminderFlowTests(TestCase):
 
         res_api = self.client.get(reverse("recent_reminders_json"))
         self.assertEqual(res_api.status_code, 200)
+        self.assertIn("no-store", res_api.get("Cache-Control", ""))
         items = res_api.json()["recent_reminders"]
         by_id = {item["id"]: item for item in items}
 

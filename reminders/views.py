@@ -10,6 +10,7 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -242,6 +243,7 @@ def _format_recent_reminder(reminder, india_tz, now):
         "notice_label": notice_label,
         "reminder_time": rem_dt.strftime("%d %b %Y, %I:%M %p"),
         "event_time": evt_dt.strftime("%d %b %Y, %I:%M %p"),
+        "reminder_datetime_iso": rem_dt.isoformat(),
         "event_datetime_local": evt_dt.strftime("%Y-%m-%dT%H:%M"),
         "edit_url": reverse("edit_reminder", args=[reminder.id]),
         "delete_url": reverse("delete_reminder", args=[reminder.id]),
@@ -723,6 +725,7 @@ def update_phone_number(request):
 
 
 @login_required
+@never_cache
 @require_GET
 def recent_reminders_json(request):
     return JsonResponse({

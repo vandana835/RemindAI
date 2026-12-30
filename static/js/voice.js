@@ -311,10 +311,99 @@ document.addEventListener("DOMContentLoaded", function () {
         return section;
     }
 
+    function getDomSnapshotSignature() {
+        if (!remindersList) {
+            return "";
+        }
+        const cards = remindersList.querySelectorAll(".reminder-card");
+        return Array.from(cards)
+            .map(function (card) {
+                const sectionEl = card.closest(".reminders-section");
+                const isHappened = Boolean(
+                    sectionEl && sectionEl.querySelector(".section-title-happened")
+                );
+                const statusEl = card.querySelector(".reminder-status");
+                const metaVals = card.querySelectorAll(".meta-value");
+                return [
+                    card.dataset.id || "",
+                    isHappened ? "happened" : "upcoming",
+                    card.dataset.title || "",
+                    statusEl ? statusEl.textContent.trim() : "",
+                    metaVals[0] ? metaVals[0].textContent.trim() : "",
+                    metaVals[1] ? metaVals[1].textContent.trim() : "",
+                    card.dataset.eventLocal || "",
+                    card.dataset.advanceMinutes || "0",
+                ].join("|");
+            })
+            .join(";;");
+    }
+
+    function getItemsSignature(items) {
+        return items
+            .map(function (item) {
+                return [
+                    String(item.id || ""),
+                    item.is_upcoming ? "upcoming" : "happened",
+                    item.title || "",
+                    (item.status_label || item.status || "Pending").trim(),
+                    (item.reminder_time || "").trim(),
+                    (item.event_time || "").trim(),
+                    item.event_datetime_local || "",
+                    String(item.advance_notice_minutes ?? 0),
+                ].join("|");
+            })
+            .join(";;");
+    }
+
+    let lastRemindersSignature = remindersList ? getDomSnapshotSignature() : "";
+    let lastKnownItems = [];
+    let isRefreshingReminders = false;
+    let pollTimerId = null;
+
+    function computeNextPollDelayMs(items) {
+        const nowMs = Date.now();
+        const hasImminent = Array.isArray(items) && items.some(function (item) {
+            if (!item || !item.is_upcoming || !item.reminder_datetime_iso) {
+                return false;
+            }
+            const remMs = Date.parse(item.reminder_datetime_iso);
+            if (Number.isNaN(remMs)) {
+                return false;
+            }
+            const diffMin = (remMs - nowMs) / 60000;
+            return diffMin <= 15 && diffMin >= -15;
+        });
+        return hasImminent ? 5000 : 30000;
+    }
+
+    function scheduleNextPoll(delayMs) {
+        if (pollTimerId) {
+            clearTimeout(pollTimerId);
+            pollTimerId = null;
+        }
+        if (!remindersList || !remindersList.dataset.recentUrl) {
+            return;
+        }
+        pollTimerId = setTimeout(refreshRecentReminders, delayMs);
+    }
+
     function renderRecentReminders(items) {
         if (!remindersList || !Array.isArray(items)) {
             return;
         }
+
+        lastKnownItems = items;
+        if (document.visibilityState === "visible") {
+            scheduleNextPoll(computeNextPollDelayMs(items));
+        }
+
+        const nextSignature = getItemsSignature(items);
+        if (nextSignature === lastRemindersSignature) {
+            return;
+        }
+
+        const prevScrollTop = remindersList.scrollTop;
+        lastRemindersSignature = nextSignature;
 
         const upcomingItems = items.filter(function (item) {
             return Boolean(item && item.is_upcoming);
@@ -344,6 +433,8 @@ document.addEventListener("DOMContentLoaded", function () {
                 createReminderSection("Event Happened", "happened", happenedItems, "", "")
             );
         }
+
+        remindersList.scrollTop = prevScrollTop;
     }
 
     function setRemindersFeedback(message, isError) {
@@ -769,8 +860,6 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     });
 
-    let isRefreshingReminders = false;
-
     async function refreshRecentReminders() {
         if (!remindersList || !remindersList.dataset.recentUrl || isRefreshingReminders) {
             return;
@@ -779,12 +868,14 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
         if (remindersList.querySelector(".card-edit-form, .card-delete-confirm")) {
+            scheduleNextPoll(10000);
             return;
         }
 
         isRefreshingReminders = true;
         try {
             const res = await fetch(remindersList.dataset.recentUrl, {
+                cache: "no-store",
                 headers: { "X-Requested-With": "XMLHttpRequest" },
             });
             if (!res.ok || res.redirected) {
@@ -798,14 +889,20 @@ document.addEventListener("DOMContentLoaded", function () {
             // Silently ignore transient poll failures
         } finally {
             isRefreshingReminders = false;
+            if (document.visibilityState === "visible") {
+                scheduleNextPoll(computeNextPollDelayMs(lastKnownItems));
+            }
         }
     }
 
     if (remindersList && remindersList.dataset.recentUrl) {
-        setInterval(refreshRecentReminders, 5000);
+        scheduleNextPoll(30000);
         document.addEventListener("visibilitychange", function () {
             if (document.visibilityState === "visible") {
                 refreshRecentReminders();
+            } else if (pollTimerId) {
+                clearTimeout(pollTimerId);
+                pollTimerId = null;
             }
         });
     }

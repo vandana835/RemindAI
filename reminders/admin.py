@@ -29,6 +29,7 @@ class UserProfileAdmin(admin.ModelAdmin):
     list_display = (
         'user',
         'phone_number',
+        'twilio_verified',
     )
 
 

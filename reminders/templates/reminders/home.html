@@ -203,10 +203,22 @@
                         <span class="phone-value" id="user-phone-display">
                             {% if user_phone %}{{ user_phone }}{% else %}Not set{% endif %}
                         </span>
+                        <span id="phone-verified-badge" class="phone-verified-pill{% if not user_phone or not user_phone_verified %} is-hidden{% endif %}">Verified</span>
                     </div>
-                    <button type="button" id="phone-edit-toggle" class="card-action-btn card-edit-btn">
-                        {% if user_phone %}Change{% else %}Add Number{% endif %}
-                    </button>
+                    <div class="phone-bar-actions">
+                        <button
+                            type="button"
+                            id="phone-verify-btn"
+                            class="card-action-btn phone-verify-btn{% if not user_phone or user_phone_verified %} is-hidden{% endif %}"
+                            data-start-url="{% url 'verify_twilio_phone_start' %}"
+                            data-status-url="{% url 'verify_twilio_phone_status' %}"
+                        >
+                            Verify with Twilio
+                        </button>
+                        <button type="button" id="phone-edit-toggle" class="card-action-btn card-edit-btn">
+                            {% if user_phone %}Change{% else %}Add Number{% endif %}
+                        </button>
+                    </div>
                 </div>
                 <form method="POST" action="{% url 'update_phone_number' %}" id="phone-form" class="phone-form is-hidden">
                     {% csrf_token %}
@@ -222,6 +234,15 @@
                     <button type="submit" id="phone-save-btn" class="card-save-btn">Save</button>
                     <button type="button" id="phone-cancel-btn" class="card-cancel-btn">Cancel</button>
                 </form>
+                <div id="twilio-verify-box" class="twilio-verify-box is-hidden" role="status" aria-live="polite">
+                    <p class="twilio-verify-title">Twilio Verification Call Active</p>
+                    <p class="twilio-verify-hint" id="twilio-verify-hint">Answer the incoming Twilio call and dial this 6-digit code on your keypad:</p>
+                    <div class="twilio-code-badge" id="twilio-validation-code">------</div>
+                    <div class="twilio-verify-actions">
+                        <button type="button" id="twilio-check-status-btn" class="card-save-btn">I Entered Code</button>
+                        <button type="button" id="twilio-verify-close-btn" class="card-cancel-btn">Close</button>
+                    </div>
+                </div>
             </div>
 
             <p id="reminders-feedback" class="reminders-feedback" aria-live="polite"></p>

@@ -68,6 +68,8 @@ class UserProfile(models.Model):
         unique=True
     )
 
+    twilio_verified = models.BooleanField(default=False)
+
     def __str__(self):
         return self.user.username
 

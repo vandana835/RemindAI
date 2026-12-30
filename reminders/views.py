@@ -47,6 +47,8 @@ from .twilio_service import (
     build_twiml_greeting,
     build_twiml_reply,
     build_twiml_rescheduled,
+    is_number_verified_in_twilio,
+    start_twilio_caller_id_verification,
     verify_reminder_token,
 )
 
@@ -761,6 +763,8 @@ def reminder_home(request):
     recent_reminders = _get_recent_reminders(request.user)
     upcoming_reminders, happened_reminders = _split_recent_reminders(recent_reminders)
     user_phone = get_user_phone_number(request.user)
+    profile = UserProfile.objects.filter(user=request.user).first()
+    user_phone_verified = bool(user_phone and profile and profile.twilio_verified)
 
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
         return JsonResponse({
@@ -769,6 +773,7 @@ def reminder_home(request):
             "quick_options": quick_options if response else [],
             "recent_reminders": recent_reminders,
             "user_phone": user_phone,
+            "user_phone_verified": user_phone_verified,
         })
 
     return render(
@@ -782,6 +787,7 @@ def reminder_home(request):
             "upcoming_reminders": upcoming_reminders,
             "happened_reminders": happened_reminders,
             "user_phone": user_phone,
+            "user_phone_verified": user_phone_verified,
         },
     )
 
@@ -911,14 +917,36 @@ def delete_reminder(request, reminder_id):
     return redirect("reminder_home")
 
 
+def _normalize_e164_phone(raw_phone):
+    normalized = re.sub(r"[\s\-()]+", "", (raw_phone or "").strip())
+    if re.fullmatch(r"\+\d{8,15}", normalized):
+        return normalized
+    return ""
+
+
+def _schedule_pending_reminders(user):
+    now = timezone.now()
+    scheduled_count = 0
+    pending_future = Reminder.objects.filter(
+        user=user,
+        status="pending",
+        reminder_datetime__gt=now,
+    )
+    for rem in pending_future:
+        if send_reminder_to_n8n(rem, action="create"):
+            rem.status = "scheduled"
+            rem.save(update_fields=["status", "updated_at"])
+            scheduled_count += 1
+    return scheduled_count
+
+
 @authenticated_user_required
 @require_POST
 def update_phone_number(request):
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
-    raw_phone = request.POST.get("phone_number", "").strip()
-    normalized = re.sub(r"[\s\-()]+", "", raw_phone)
+    normalized = _normalize_e164_phone(request.POST.get("phone_number", ""))
 
-    if not re.fullmatch(r"\+\d{8,15}", normalized):
+    if not normalized:
         error = "Enter phone with country code, e.g. +919876543210."
         return (
             JsonResponse({"ok": False, "error": error}, status=400)
@@ -926,10 +954,18 @@ def update_phone_number(request):
             else redirect("reminder_home")
         )
 
+    existing = UserProfile.objects.filter(user=request.user).first()
+    keep_verified = bool(existing and existing.phone_number == normalized and existing.twilio_verified)
+    if not keep_verified:
+        api_ok, already_verified, _ = is_number_verified_in_twilio(normalized)
+        is_verified = bool(api_ok and already_verified)
+    else:
+        is_verified = True
+
     try:
-        UserProfile.objects.update_or_create(
+        profile, _ = UserProfile.objects.update_or_create(
             user=request.user,
-            defaults={"phone_number": normalized},
+            defaults={"phone_number": normalized, "twilio_verified": is_verified},
         )
     except IntegrityError:
         error = "This phone number is already linked to another account."
@@ -939,18 +975,7 @@ def update_phone_number(request):
             else redirect("reminder_home")
         )
 
-    now = timezone.now()
-    scheduled_count = 0
-    pending_future = Reminder.objects.filter(
-        user=request.user,
-        status="pending",
-        reminder_datetime__gt=now,
-    )
-    for rem in pending_future:
-        if send_reminder_to_n8n(rem, action="create"):
-            rem.status = "scheduled"
-            rem.save(update_fields=["status", "updated_at"])
-            scheduled_count += 1
+    scheduled_count = _schedule_pending_reminders(request.user)
 
     message = "Call phone number saved."
     if scheduled_count == 1:
@@ -961,11 +986,108 @@ def update_phone_number(request):
     if is_ajax:
         return JsonResponse({
             "ok": True,
-            "phone_number": normalized,
+            "phone_number": profile.phone_number,
+            "twilio_verified": profile.twilio_verified,
             "message": message,
             "recent_reminders": _get_recent_reminders(request.user),
         })
     return redirect("reminder_home")
+
+
+@authenticated_user_required
+@require_POST
+def verify_twilio_phone_start(request):
+    raw_phone = request.POST.get("phone_number", "")
+    profile = UserProfile.objects.filter(user=request.user).first()
+    if raw_phone.strip():
+        normalized = _normalize_e164_phone(raw_phone)
+    elif profile and profile.phone_number:
+        normalized = profile.phone_number
+    else:
+        normalized = ""
+
+    if not normalized:
+        return JsonResponse(
+            {"ok": False, "error": "Save a valid phone number with country code first (e.g. +919876543210)."},
+            status=400,
+        )
+
+    if not profile or profile.phone_number != normalized:
+        try:
+            profile, _ = UserProfile.objects.update_or_create(
+                user=request.user,
+                defaults={"phone_number": normalized, "twilio_verified": False},
+            )
+        except IntegrityError:
+            return JsonResponse(
+                {"ok": False, "error": "This phone number is already linked to another account."},
+                status=400,
+            )
+
+    ok, result = start_twilio_caller_id_verification(
+        normalized,
+        friendly_name=f"RemindAI - {request.user.username}",
+    )
+    if not ok:
+        return JsonResponse(
+            {"ok": False, "error": result.get("error", "Could not start Twilio verification.")},
+            status=502,
+        )
+
+    if result.get("already_verified"):
+        if not profile.twilio_verified:
+            profile.twilio_verified = True
+            profile.save(update_fields=["twilio_verified"])
+        _schedule_pending_reminders(request.user)
+        return JsonResponse({
+            "ok": True,
+            "already_verified": True,
+            "verified": True,
+            "phone_number": normalized,
+            "validation_code": "",
+            "message": result.get("message", "Phone number verified with Twilio!"),
+            "recent_reminders": _get_recent_reminders(request.user),
+        })
+
+    if profile.twilio_verified:
+        profile.twilio_verified = False
+        profile.save(update_fields=["twilio_verified"])
+
+    return JsonResponse({
+        "ok": True,
+        "already_verified": False,
+        "verified": False,
+        "phone_number": normalized,
+        "validation_code": result.get("validation_code", ""),
+        "message": result.get("message", ""),
+    })
+
+
+@authenticated_user_required
+@never_cache
+@require_GET
+def verify_twilio_phone_status(request):
+    profile = UserProfile.objects.filter(user=request.user).first()
+    if not profile or not profile.phone_number:
+        return JsonResponse({"ok": False, "error": "No phone number configured."}, status=400)
+
+    ok, is_verified, err = is_number_verified_in_twilio(profile.phone_number)
+    if not ok:
+        return JsonResponse({"ok": False, "error": err}, status=502)
+
+    if is_verified and not profile.twilio_verified:
+        profile.twilio_verified = True
+        profile.save(update_fields=["twilio_verified"])
+        _schedule_pending_reminders(request.user)
+
+    payload = {
+        "ok": True,
+        "verified": is_verified,
+        "phone_number": profile.phone_number,
+    }
+    if is_verified:
+        payload["recent_reminders"] = _get_recent_reminders(request.user)
+    return JsonResponse(payload)
 
 
 @authenticated_user_required

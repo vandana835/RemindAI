@@ -133,13 +133,112 @@ def build_twiml_reply(speech_result, spoken_message, repeat_action_url):
     ), True
 
 
+def _get_twilio_credentials():
+    account_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    return account_sid, auth_token
+
+
+def is_number_verified_in_twilio(phone_number):
+    """Check whether phone_number is registered in Twilio Verified Caller IDs."""
+    account_sid, auth_token = _get_twilio_credentials()
+    if not (account_sid and auth_token):
+        return (
+            False,
+            False,
+            "Twilio API verification is not configured on the server yet "
+            "(set TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN).",
+        )
+
+    endpoint = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/OutgoingCallerIds.json"
+    try:
+        response = requests.get(
+            endpoint,
+            params={"PhoneNumber": phone_number},
+            auth=(account_sid, auth_token),
+            timeout=15,
+        )
+        if response.status_code == 401:
+            return (
+                False,
+                False,
+                "Twilio authentication failed. Verify TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN.",
+            )
+        response.raise_for_status()
+        caller_ids = response.json().get("outgoing_caller_ids", [])
+        return True, len(caller_ids) > 0, ""
+    except requests.RequestException:
+        return False, False, "Could not reach Twilio API right now. Please try again."
+
+
+def start_twilio_caller_id_verification(phone_number, friendly_name=""):
+    """
+    Start Twilio Outgoing Caller ID verification for phone_number.
+    Returns (ok: bool, payload: dict) containing validation_code or already_verified=True.
+    """
+    ok, already_verified, check_err = is_number_verified_in_twilio(phone_number)
+    if not ok:
+        return False, {"error": check_err}
+    if already_verified:
+        return True, {
+            "already_verified": True,
+            "validation_code": "",
+            "message": "This phone number is already verified with Twilio!",
+        }
+
+    account_sid, auth_token = _get_twilio_credentials()
+    endpoint = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/OutgoingCallerIds.json"
+    payload = {"PhoneNumber": phone_number}
+    if friendly_name:
+        payload["FriendlyName"] = friendly_name.strip()[:64]
+
+    try:
+        response = requests.post(
+            endpoint,
+            data=payload,
+            auth=(account_sid, auth_token),
+            timeout=15,
+        )
+        body = {}
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+
+        if response.ok:
+            validation_code = str(body.get("validation_code", "")).strip()
+            return True, {
+                "already_verified": False,
+                "validation_code": validation_code,
+                "message": (
+                    "Twilio is calling your phone now. Answer the call and dial this "
+                    "6-digit code on your keypad."
+                ),
+            }
+
+        if response.status_code == 400 and body.get("code") == 21450:
+            return True, {
+                "already_verified": True,
+                "validation_code": "",
+                "message": "This phone number is already verified with Twilio!",
+            }
+        if response.status_code == 401:
+            return False, {
+                "error": "Twilio authentication failed. Verify TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN."
+            }
+        return False, {
+            "error": body.get("message") or "Twilio could not initiate phone verification."
+        }
+    except requests.RequestException:
+        return False, {"error": "Could not connect to Twilio API right now. Please try again."}
+
+
 def place_twilio_call(to_number, twiml=None, twiml_url=None):
     """
     Place an outbound Twilio voice call directly via Twilio REST API
     when TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_PHONE_NUMBER are set.
     """
-    account_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
-    auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    account_sid, auth_token = _get_twilio_credentials()
     from_number = os.getenv("TWILIO_PHONE_NUMBER", "").strip()
 
     if not (account_sid and auth_token and from_number and to_number):
